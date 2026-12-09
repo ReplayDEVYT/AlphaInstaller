@@ -104,11 +104,28 @@ namespace EftInstaller
             new Regex(@"\.before-[^\\]*\.dll$", RegexOptions.IgnoreCase),
             new Regex(@"(^|\\)Thumbs\.db$", RegexOptions.IgnoreCase),
             new Regex(@"^_installer_download\\", RegexOptions.IgnoreCase),
+            new Regex(@"^_dl\\", RegexOptions.IgnoreCase), // 1.4's download folder
         };
 
         public static bool IsPersonal(string rel)
         {
-            return Personal.Any(r => r.IsMatch(rel));
+            return Personal.Any(r => r.IsMatch(rel)) || IsPlayerMod(rel);
+        }
+
+        // 0.5.0 (2026-12-01): mods the player installed (BepInEx/plugins/<guid>/, disabled ones in plugins_disabled/,
+        // file operations queued by the game in recon_pending.txt) are the player's: a full download never installs
+        // over them and neither an update nor a reinstall removes them. BepInEx/config is kept by Personal above.
+        static readonly Regex[] PlayerMods =
+        {
+            new Regex(@"^BepInEx[\\/]plugins[\\/]", RegexOptions.IgnoreCase),
+            new Regex(@"^BepInEx[\\/]plugins_disabled[\\/]", RegexOptions.IgnoreCase),
+            new Regex(@"^BepInEx[\\/]\.mod_staging[\\/]", RegexOptions.IgnoreCase),
+            new Regex(@"^BepInEx[\\/]recon_pending\.txt$", RegexOptions.IgnoreCase),
+        };
+
+        public static bool IsPlayerMod(string rel)
+        {
+            return PlayerMods.Any(r => r.IsMatch(rel ?? ""));
         }
 
         public const string FeedFile = "Escape from Tarkov Alpha_Data/StreamingAssets/Reconstruction/update_feed.txt";

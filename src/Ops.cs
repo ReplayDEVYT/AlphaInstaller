@@ -94,7 +94,10 @@ namespace EftInstaller
         public const string UserAgent = "EFTAlphaInstaller/1";
         public const string GameExe = "Escape from Tarkov Alpha.exe";
         public const string ServerExe = "ConsoleApp.exe";
-        public const string DownloadDir = "_installer_download";
+        // 1.4: short (was "_installer_download", with "patch_<from>_to_<to>" / "unpacked" inside): the game's own paths
+        // reach 206 characters, and every character here came on top of them (Windows' 260 limit)
+        public const string DownloadDir = "_dl";
+        public const string OldDownloadDir = "_installer_download";
         // per-server state an update must never replace (the package does not carry them either)
         static readonly string[] ServerKeep = { "profiles\\", "logs\\", "ServerResponses\\", "TraderStock.json",
             "Files\\configs\\server.json", "Files\\configs\\bot.json", "Files\\configs\\custom.json", "Files\\configs\\plugin.json" };
@@ -224,7 +227,7 @@ namespace EftInstaller
         }
 
         /// <summary>Downloads (or reuses a complete earlier download of) the file and checks it against the feed.</summary>
-        static string Fetch(Download d, Mirror mirror, string dir, string name, Job job, string what)
+        internal static string Fetch(Download d, Mirror mirror, string dir, string name, Job job, string what)
         {
             string path = Path.Combine(dir, name);
             if (File.Exists(path) && !string.IsNullOrEmpty(d.Sha256))
@@ -251,15 +254,17 @@ namespace EftInstaller
 
         /// <summary>Extracts a zip or (through 7-Zip) a RAR/7z into folder, see ExtractZip. Non-zip archives are unpacked
         /// into a staging folder next to the download first, then moved into place (same drive: no second copy).</summary>
-        static HashSet<string> Extract(string archive, string folder, string marker, Func<string, bool> skip, Job job, long unpackedSize = 0)
+        internal static HashSet<string> Extract(string archive, string folder, string marker, Func<string, bool> skip, Job job, long unpackedSize = 0)
         {
             if (Archive.IsZip(archive)) return ExtractZip(archive, folder, marker, skip, job);
-            string staging = Path.Combine(Path.GetDirectoryName(archive), "unpacked");
+            string staging = Path.Combine(Path.GetDirectoryName(archive), "u");
             job.Status("Unpacking " + Path.GetFileName(archive));
+            // 7-Zip writes paths over 260 characters itself (its own \\?\ fallback)
             Archive.ExtractWith7Zip(archive, staging, unpackedSize, job);
             try
             {
-                string found = Directory.EnumerateFiles(staging, marker, SearchOption.AllDirectories)
+                // 1.4.1: \\?\ paths here and below, so the 260-character limit does not apply (LongPath)
+                string found = Directory.EnumerateFiles(LongPath.Of(staging), marker, SearchOption.AllDirectories)
                     .OrderBy(p => p.Length).FirstOrDefault();
                 if (found == null) throw new Exception("The download is not a valid package (no " + marker + " in it).");
                 string root = Path.GetDirectoryName(found).TrimEnd('\\') + "\\";
@@ -273,6 +278,7 @@ namespace EftInstaller
                     if (skip != null && skip(rel)) continue;
                     string dest = Path.GetFullPath(Path.Combine(target, rel));
                     if (!dest.StartsWith(target, StringComparison.OrdinalIgnoreCase)) throw new Exception("Unsafe path in the package: " + rel);
+                    dest = LongPath.Of(dest);
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     if (File.Exists(dest))
                     {
@@ -311,6 +317,7 @@ namespace EftInstaller
                     if (skip != null && skip(rel)) { done += entry.Length; continue; }
                     string dest = Path.GetFullPath(Path.Combine(root, rel));
                     if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new Exception("Unsafe path in the package: " + entry.FullName);
+                    dest = LongPath.Of(dest); // 1.4.1: no 260-character limit
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     if (File.Exists(dest)) File.SetAttributes(dest, FileAttributes.Normal);
                     job.Status("Installing " + rel);
@@ -336,6 +343,29 @@ namespace EftInstaller
         public static string GameExePath(string folder)
         {
             return string.IsNullOrEmpty(folder) ? null : Path.Combine(folder, GameExe);
+        }
+
+        /// <summary>The stripped game server shipped in the server package (server folder\GameServer). The backend uses it
+        /// by itself while matchmaking.gameServerPath is empty.</summary>
+        public static string BundledServerExe(string serverFolder)
+        {
+            return string.IsNullOrEmpty(serverFolder) ? null : Path.Combine(Path.Combine(serverFolder, "GameServer"), GameExe);
+        }
+
+        public static bool HasBundledServer(string serverFolder)
+        {
+            string exe = BundledServerExe(serverFolder);
+            return exe != null && File.Exists(exe);
+        }
+
+        /// <summary>What EnsureServerConfig writes into gameServerPath: "" = the bundled game server (when the installed
+        /// server has one), the installed game's exe, or null = leave server.json as it is (other program / none).</summary>
+        public static string RaidClient(string serverFolder, string gameFolder, bool useBundled, bool useGame)
+        {
+            if (useBundled && HasBundledServer(serverFolder)) return "";
+            // an older server package without the GameServer folder: the installed game, as before
+            if (useBundled || useGame) return GameExePath(gameFolder);
+            return null;
         }
 
         static bool RunningFrom(string processName, string folder)
@@ -373,14 +403,14 @@ namespace EftInstaller
             }
         }
 
-        static void CheckSpace(string folder, long needed)
+        internal static void CheckSpace(string folder, long needed)
         {
             long free = FreeSpace(folder);
             if (free >= 0 && needed > 0 && free < needed)
                 throw new Exception("Not enough disk space: " + Size(needed) + " needed, " + Size(free) + " free on " + Path.GetPathRoot(Path.GetFullPath(folder)) + ".");
         }
 
-        static void CheckWritable(string folder)
+        internal static void CheckWritable(string folder)
         {
             try
             {
@@ -413,6 +443,7 @@ namespace EftInstaller
             CheckSpace(folder, release.Full.Size + Math.Max(0, release.Full.UnpackedSize - already) + patchBytes * 2);
 
             string dir = Path.Combine(folder, DownloadDir);
+            TryDeleteDir(Path.Combine(folder, OldDownloadDir)); // left by launchers before 1.4
             // zip or RAR: the content decides (Archive.IsZip), not the name
             string zip = Fetch(release.Full, mirror, dir, "game_" + release.Version + ".download", job, "the game (" + feed.NameOf(release.Version) + ")");
 
@@ -427,7 +458,8 @@ namespace EftInstaller
                 foreach (string rel in old.Files.Keys)
                 {
                     if (written.Contains(rel)) continue;
-                    string path = Path.Combine(folder, rel.Replace('/', '\\'));
+                    if (Archive.IsPlayerMod(rel)) continue; // 0.5.0: the player's mods stay
+                    string path = LongPath.Of(Path.Combine(folder, rel.Replace('/', '\\')));
                     try { if (File.Exists(path)) File.Delete(path); }
                     catch (Exception ex) { job.Log("could not remove " + rel + ": " + ex.Message); }
                 }
@@ -454,12 +486,13 @@ namespace EftInstaller
             if (chain == null) throw new Exception("There is no update path from your version (" + feed.NameOf(installed.Version) + "). Use REINSTALL.");
             CheckWritable(folder);
             CheckSpace(folder, chain.Sum(p => p.Size) * 3);
+            TryDeleteDir(Path.Combine(folder, OldDownloadDir)); // left by launchers before 1.4
             ApplyChain(feed, mirror, folder, chain, job);
             TryDeleteDir(Path.Combine(folder, DownloadDir));
             Archive.SetGameFeed(folder, Config.Feed, job);
         }
 
-        static void ApplyChain(Feed feed, Mirror mirror, string folder, List<Patch> chain, Job job)
+        internal static void ApplyChain(Feed feed, Mirror mirror, string folder, List<Patch> chain, Job job)
         {
             string dir = Path.Combine(folder, DownloadDir);
             for (int i = 0; i < chain.Count; i++)
@@ -467,81 +500,21 @@ namespace EftInstaller
                 Patch p = chain[i];
                 string what = "update " + (i + 1) + " of " + chain.Count + " (" + feed.NameOf(p.From) + " to " + feed.NameOf(p.To) + ")";
                 string zip = Fetch(p, mirror, dir, "patch_" + p.From + "_to_" + p.To + ".zip", job, what);
-                job.Step("Unpacking " + what);
-                string unpacked = Path.Combine(dir, "patch_" + p.From + "_to_" + p.To);
-                TryDeleteDir(unpacked);
-                Extract(zip, unpacked, "apply_patch.ps1", null, job);
                 job.Step("Applying " + what);
-                job.Cancellable = false; // the patch checks everything first, but must not be stopped while it replaces files
+                // 1.4.1: applied here, read straight from the zip (Patcher), not unpacked and run in Windows PowerShell,
+                // whose .NET stops at 260 characters on PCs without long paths turned on
                 try
                 {
-                    RunPatch(Path.Combine(unpacked, "apply_patch.ps1"), folder, job);
+                    Patcher.Apply(zip, folder, Path.Combine(dir, "p" + (i + 1)), job);
                 }
-                finally
+                catch (Exception ex)
                 {
-                    job.Cancellable = true;
+                    if (ex is CancelledException) throw;
+                    throw new Exception("The update could not be applied: " + ex.Message + " The game folder was left as it was before this update.", ex);
                 }
                 Manifest now = Manifest.Read(folder);
                 if (now == null || now.Version != p.To) throw new Exception("The game is not at version " + feed.NameOf(p.To) + " after " + what + ".");
-                TryDeleteDir(unpacked);
                 TryDelete(zip);
-            }
-        }
-
-        /// <summary>Patches made before 2026-11-16 refuse to run while any program from the game folder runs, which
-        /// includes this launcher's own copy there (Installer.exe). Their check is told to skip this process; patches
-        /// made since check only the game and the files they replace.</summary>
-        static void AllowSelfInGameFolder(string script, Job job)
-        {
-            const string oldCheck = "Where-Object { $_.Path -and $_.Path.StartsWith($Game, [StringComparison]::OrdinalIgnoreCase) }";
-            try
-            {
-                string text = File.ReadAllText(script);
-                if (!text.Contains(oldCheck)) return;
-                int pid = Process.GetCurrentProcess().Id;
-                text = text.Replace(oldCheck, "Where-Object { $_.Id -ne " + pid + " -and $_.Path -and $_.Path.StartsWith($Game, [StringComparison]::OrdinalIgnoreCase) }");
-                File.WriteAllText(script, text, new UTF8Encoding(true));
-                job.Log("older patch: its running-program check skips the launcher (pid " + pid + ")");
-            }
-            catch (Exception ex)
-            {
-                job.Log("could not adjust the patch's running-program check: " + ex.Message);
-            }
-        }
-
-        static void RunPatch(string script, string folder, Job job)
-        {
-            AllowSelfInGameFolder(script, job);
-            var psi = new ProcessStartInfo("powershell.exe",
-                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -Game \"" + folder.TrimEnd('\\') + "\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            var errors = new StringBuilder();
-            string last = "";
-            using (Process process = Process.Start(psi))
-            {
-                process.OutputDataReceived += (s, e) =>
-                {
-                    if (string.IsNullOrWhiteSpace(e.Data)) return;
-                    last = e.Data.Trim();
-                    job.Status(last);
-                    job.Log("  " + last);
-                };
-                process.ErrorDataReceived += (s, e) => { if (e.Data != null) errors.AppendLine(e.Data); };
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-                process.WaitForExit();
-                process.WaitForExit(); // flushes the async readers
-                if (process.ExitCode != 0)
-                {
-                    string err = errors.ToString().Trim();
-                    throw new Exception("The update could not be applied: " + (err.Length > 0 ? FirstLine(err) : last) + " The game folder was left as it was before this update.");
-                }
             }
         }
 
@@ -557,7 +530,7 @@ namespace EftInstaller
             {
                 job.Check();
                 if (kv.Key.Equals(Archive.FeedFile, StringComparison.OrdinalIgnoreCase)) continue; // the installer adds the feed URL
-                string path = Path.Combine(folder, kv.Key.Replace('/', '\\'));
+                string path = LongPath.Of(Path.Combine(folder, kv.Key.Replace('/', '\\')));
                 job.Status("Checking " + kv.Key);
                 if (!File.Exists(path)) { bad.Add(kv.Key + " (missing)"); }
                 else if (Sha256(path, null) != kv.Value) { bad.Add(kv.Key + " (changed)"); }
@@ -584,7 +557,7 @@ namespace EftInstaller
         }
 
         /// <summary>The server has one download (a GitHub release, or one link), no download location.</summary>
-        public static void InstallServer(Feed feed, string folder, string gameFolder, bool useGame, Job job)
+        public static void InstallServer(Feed feed, string folder, string gameFolder, bool useBundled, bool useGame, Job job)
         {
             ServerRelease server = feed.Server;
             if (server == null) throw new Exception("The update site offers no server download.");
@@ -602,19 +575,20 @@ namespace EftInstaller
             File.WriteAllText(Path.Combine(folder, "server_version.txt"), server.Version);
             TryDelete(zip);
             TryDeleteDir(dir);
-            EnsureServerConfig(folder, useGame ? GameExePath(gameFolder) : null, job);
+            EnsureServerConfig(folder, RaidClient(folder, gameFolder, useBundled, useGame), job);
         }
 
-        /// <summary>Creates Files/configs/server.json from server_base.json when missing (the server would) and points
-        /// matchmaking.gameServerPath at the installed game, which runs the raids (-gameserver).</summary>
+        /// <summary>Creates Files/configs/server.json from server_base.json when missing (the server would) and sets
+        /// matchmaking.gameServerPath to what runs the raids (-gameserver): "" = the bundled game server (the backend
+        /// finds GameServer\ itself), a path = the installed game, null = left as it is.</summary>
         public static void EnsureServerConfig(string folder, string gameExe, Job job)
         {
             string configs = Path.Combine(folder, "Files", "configs");
             string config = Path.Combine(configs, "server.json");
             string baseConfig = Path.Combine(configs, "server_base.json");
             if (!File.Exists(config) && File.Exists(baseConfig)) File.Copy(baseConfig, config);
-            if (string.IsNullOrEmpty(gameExe) || !File.Exists(config)) return;
-            if (!File.Exists(gameExe))
+            if (gameExe == null || !File.Exists(config)) return;
+            if (gameExe != "" && !File.Exists(gameExe))
             {
                 job.Log("game not installed: gameServerPath left as it is");
                 return;
@@ -630,7 +604,7 @@ namespace EftInstaller
                 text = section.Replace(text, m => m.Groups[1].Value + "\"gameServerPath\": " + value + ",", 1);
             }
             File.WriteAllText(config, text, new UTF8Encoding(false));
-            job.Log("server.json: gameServerPath = " + gameExe);
+            job.Log("server.json: gameServerPath = " + (gameExe == "" ? "\"\" (bundled game server)" : gameExe));
         }
 
         /// <summary>Backend port and raid ports from server.json (else server_base.json).</summary>
@@ -743,15 +717,16 @@ namespace EftInstaller
             return (n < 0 ? text : text.Substring(0, n)).Trim();
         }
 
-        static void TryDelete(string path)
+        internal static void TryDelete(string path)
         {
-            try { if (File.Exists(path)) File.Delete(path); }
+            try { path = LongPath.Of(path); if (File.Exists(path)) File.Delete(path); }
             catch (Exception) { }
         }
 
-        static void TryDeleteDir(string path)
+        internal static void TryDeleteDir(string path)
         {
-            try { if (Directory.Exists(path)) Directory.Delete(path, true); }
+            // \\?\: the old download folder can hold unpacked patches with paths past 260 characters
+            try { path = LongPath.Of(path); if (Directory.Exists(path)) Directory.Delete(path, true); }
             catch (Exception) { }
         }
     }

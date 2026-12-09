@@ -6,6 +6,7 @@
 //   Installer.exe --cli install|update|reinstall|verify|server --dir <folder> [--game <folder>] [--mirror ID] [--log <file>]
 //   Installer.exe --screenshot <png> [--tab 0|1|2|3] [--dir <game folder>] [--server-dir <folder>] [--server-config]
 //   Installer.exe --cli launcher-check | launcher-update      (self-update without the window, for tests)
+//   Installer.exe --cli sdk-install|sdk-update --dir <sdk folder> | mods-catalog | mods-install --guid <g> --dir <server>
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -17,6 +18,9 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+// 1.4: a .NET 4.8 app (current path handling, see Main), not a pre-4.6.2 one
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace EftInstaller
 {
@@ -52,6 +56,23 @@ namespace EftInstaller
             DefaultNews = News;
             Settings s = Settings.Load();
             if (!string.IsNullOrEmpty(s.Feed)) { Feed = s.Feed; News = s.News ?? ""; }
+        }
+
+        /// <summary>1.5: the mod catalog (mods.json): the feed's "mods" field resolved against the feed URL, else
+        /// ../mods/mods.json next to the versions folder (HostSite layout).</summary>
+        public static string ModsFor(Feed feed)
+        {
+            if (string.IsNullOrEmpty(Feed)) return null;
+            string rel = (feed != null && !string.IsNullOrEmpty(feed.Mods)) ? feed.Mods : "../mods/mods.json";
+            try
+            {
+                var resolved = new Uri(new Uri(Feed, UriKind.Absolute), rel);
+                return resolved.IsFile ? resolved.LocalPath : resolved.AbsoluteUri;
+            }
+            catch (Exception)
+            {
+                return rel;
+            }
         }
 
         /// <summary>The news URL: set explicitly (build, installer.cfg, --news), else the feed's "news" field resolved
@@ -120,11 +141,17 @@ namespace EftInstaller
     {
         const string Key = @"Software\EFTAlphaReconstruction\Installer";
         public string GameDir, ServerDir, Mirror;
+        /// <summary>1.5: the Recon Modding SDK's folder (SDK tab) and the Unity 5.3.6p6 editor picked by hand (else found).</summary>
+        public string SdkDir, UnityExe;
         /// <summary>Update site picked on the LAUNCHER tab (empty = the launcher's default); News empty = from the feed.</summary>
         public string Feed, News;
         public bool Desktop = true, UseGame = true, GameFeed = true;
+        /// <summary>Raids run by the stripped game server shipped in the server package (its GameServer folder); on by
+        /// default, wins over UseGame when that folder exists.</summary>
+        public bool UseBundled = true;
         public int Tab;
-        public const int Tabs = 4;
+        /// <summary>0 news, 1 game, 2 server, 3 launcher, 4 mods (1.5), 5 sdk (1.5).</summary>
+        public const int Tabs = 6;
 
         public static Settings Load()
         {
@@ -133,6 +160,7 @@ namespace EftInstaller
             {
                 GameDir = Path.Combine(games, "Escape from Tarkov Alpha"),
                 ServerDir = Path.Combine(games, "Escape from Tarkov Alpha Server"),
+                SdkDir = Path.Combine(games, "Recon Modding SDK"),
             };
             try
             {
@@ -142,9 +170,12 @@ namespace EftInstaller
                     {
                         s.GameDir = (k.GetValue("GameDir") as string) ?? s.GameDir;
                         s.ServerDir = (k.GetValue("ServerDir") as string) ?? s.ServerDir;
+                        s.SdkDir = (k.GetValue("SdkDir") as string) ?? s.SdkDir;
+                        s.UnityExe = k.GetValue("UnityExe") as string;
                         s.Mirror = k.GetValue("Mirror") as string;
                         s.Desktop = (k.GetValue("Desktop") as string) != "0";
                         s.UseGame = (k.GetValue("UseGame") as string) != "0";
+                        s.UseBundled = (k.GetValue("UseBundledServer") as string) != "0";
                         s.GameFeed = (k.GetValue("GameFeed") as string) != "0";
                         s.Feed = k.GetValue("Feed") as string;
                         s.News = k.GetValue("News") as string;
@@ -168,9 +199,12 @@ namespace EftInstaller
                 {
                     k.SetValue("GameDir", GameDir ?? "");
                     k.SetValue("ServerDir", ServerDir ?? "");
+                    k.SetValue("SdkDir", SdkDir ?? "");
+                    k.SetValue("UnityExe", UnityExe ?? "");
                     k.SetValue("Mirror", Mirror ?? "");
                     k.SetValue("Desktop", Desktop ? "1" : "0");
                     k.SetValue("UseGame", UseGame ? "1" : "0");
+                    k.SetValue("UseBundledServer", UseBundled ? "1" : "0");
                     k.SetValue("GameFeed", GameFeed ? "1" : "0");
                     k.SetValue("Feed", Feed ?? "");
                     k.SetValue("News", News ?? "");
@@ -200,6 +234,29 @@ namespace EftInstaller
             }
         }
 
+        static readonly HashSet<string> paintErrors = new HashSet<string>();
+        static volatile bool repaint;
+
+        /// <summary>1.5: a paint failed (TkControl.OnPaint): logged once per place and error, and the window paints
+        /// again a second later (MainForm.Tick, TakeRepaint), so nothing stays broken once drawing works again.</summary>
+        public static void PaintFailed(string where, Exception ex)
+        {
+            repaint = true;
+            string key = where + ": " + ex.GetType().Name + ": " + ex.Message;
+            lock (paintErrors)
+            {
+                if (paintErrors.Count > 50 || !paintErrors.Add(key)) return;
+            }
+            Log("paint failed (drawn again shortly) in " + key);
+        }
+
+        public static bool TakeRepaint()
+        {
+            if (!repaint) return false;
+            repaint = false;
+            return true;
+        }
+
         static string Arg(string[] args, string name)
         {
             int i = Array.IndexOf(args, name);
@@ -209,6 +266,11 @@ namespace EftInstaller
         [STAThread]
         static int Main(string[] args)
         {
+            // 1.4: paths over 260 characters (0.4.0's game files reach 206 inside the game folder). Without a target
+            // framework .NET kept the legacy path handling and refused them ("The specified path ... too long") even
+            // where Windows has long paths on; with these (and longPathAware in the manifest) they work there.
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             try { SetProcessDPIAware(); } catch (Exception) { }
             // TLS 1.2 for every request (GitHub and Cloudflare refuse the .NET 4 defaults); set here, not only in Ops's
             // static constructor, which a request that only uses Ops's constants never runs
@@ -224,6 +286,11 @@ namespace EftInstaller
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // 1.5: an error in an event of the window is logged and the launcher keeps running, instead of .NET's
+            // "unhandled exception" dialog (before any window exists)
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => Log("error (the launcher keeps running): " + e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => Log("fatal error: " + e.ExceptionObject);
             Log("launcher " + Config.Version + " started, feed " + Config.Feed + ", news " + Config.News + ", font " + Theme.FontName + ", scale " + Theme.Scale);
 
             if (Arg(args, "--screenshot") != null) return Screenshot(args);
@@ -248,6 +315,7 @@ namespace EftInstaller
             var settings = Settings.Load();
             if (Arg(args, "--dir") != null) settings.GameDir = Arg(args, "--dir");
             if (Arg(args, "--server-dir") != null) settings.ServerDir = Arg(args, "--server-dir");
+            if (Arg(args, "--sdk-dir") != null) settings.SdkDir = Arg(args, "--sdk-dir");
             settings.Tab = int.Parse(Arg(args, "--tab") ?? "1");
             settings.Save();
             using (var form = new MainForm())
@@ -262,12 +330,13 @@ namespace EftInstaller
                 form.ShowInTaskbar = false;
                 form.Show();
                 form.FeedLoaded(f, error, n, nError, Launcher.Find(f));
+                form.CatalogLoaded(ModCatalog.Load(Config.ModsFor(f)));
                 form.SelectTab(settings.Tab);
                 if (Array.IndexOf(args, "--demo-progress") >= 0) form.DemoProgress();
                 Application.DoEvents();
                 if (Array.IndexOf(args, "--server-config") >= 0)
                 {
-                    using (var dialog = new ServerConfigForm(settings.ServerDir, settings.GameDir, settings.UseGame))
+                    using (var dialog = new ServerConfigForm(settings.ServerDir, settings.GameDir, settings.UseGame, settings.UseBundled))
                     {
                         dialog.StartPosition = FormStartPosition.Manual;
                         dialog.Location = new Point(-20000, -20000);
@@ -332,8 +401,25 @@ namespace EftInstaller
                         Ops.UpdateGame(feed, mirror, dir, job);
                         break;
                     case "server":
-                        Ops.InstallServer(feed, dir, Arg(args, "--game"), Arg(args, "--game") != null, job);
+                        Ops.InstallServer(feed, dir, Arg(args, "--game"), Array.IndexOf(args, "--no-bundled-server") < 0, Arg(args, "--game") != null, job);
                         break;
+                    case "sdk-install":
+                    case "sdk-update":
+                        if (feed.Sdk == null) { Log("the update site offers no SDK"); return 1; }
+                        if (what == "sdk-install") Sdk.Install(feed.Sdk, mirror, dir, job);
+                        else Sdk.Update(feed.Sdk, mirror, dir, job);
+                        break;
+                    case "mods-catalog":
+                        ModCatalog catalog = ModCatalog.Load(Config.ModsFor(feed));
+                        Log("CATALOG: " + catalog.Mods.Count + " mod(s)" + (catalog.Error != null ? ", " + catalog.Error : ""));
+                        foreach (CatalogMod cm in catalog.Mods) Log("  " + cm.Guid + " " + cm.Version + " " + cm.Name);
+                        return catalog.Error == null ? 0 : 1;
+                    case "mods-install":
+                        ModCatalog cat = ModCatalog.Load(Config.ModsFor(feed));
+                        CatalogMod wanted = cat.Mods.FirstOrDefault(x => x.Guid == Arg(args, "--guid"));
+                        if (wanted == null) { Log("no mod " + Arg(args, "--guid") + " in the catalog"); return 1; }
+                        Log("INSTALLED: " + Mods.InstallFromCatalog(wanted, Mods.Folder(dir), job));
+                        return 0;
                     default:
                         Log("unknown --cli " + what);
                         return 2;

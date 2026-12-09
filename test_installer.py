@@ -56,7 +56,7 @@ def tree(root, skip=("release_manifest.json",)):
         for name in names:
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
-            if rel in skip or rel.startswith("_installer_download"):
+            if rel in skip or rel.startswith(("_installer_download", "_dl")):
                 continue
             result[rel] = hashlib.sha256(open(full, "rb").read()).hexdigest()
     return result
@@ -150,6 +150,7 @@ write(os.path.join(srv, "ConsoleApp.exe"), b"MZ server")
 write(os.path.join(srv, "Files", "configs", "server_base.json"), json.dumps({"ip": "127.0.0.1", "port": 6969, "matchmaking": {"portStart": 7777, "portEnd": 7796, "gameServerPath": ""}}, indent=1).encode())
 write(os.path.join(srv, "Files", "traders", "a.json"), b"{}")
 write(os.path.join(srv, "_References", "Assembly-CSharp.dll"), b"ref")
+write(os.path.join(srv, "GameServer", "Escape from Tarkov Alpha.exe"), b"MZ game server")  # the bundled stripped game server
 srv_zip = os.path.join(OUT, "server_test.zip")
 shutil.make_archive(srv_zip[:-4], "zip", srv)
 shutil.copy(srv_zip, os.path.join(host, "dl3_server.zip"))
@@ -189,7 +190,7 @@ try:
     check("NA: nothing installed", not os.path.exists(os.path.join(OUT, "game_na", "Escape from Tarkov Alpha.exe")))
 
     # resume: half of the full zip already downloaded
-    part_dir = os.path.join(game, "_installer_download")
+    part_dir = os.path.join(game, "_dl")
     os.makedirs(part_dir)
     data = open(os.path.join(host, "dl1_game.zip"), "rb").read()
     open(os.path.join(part_dir, "game_%s.download.partial" % old_v), "wb").write(data[:len(data) // 2])
@@ -245,7 +246,8 @@ try:
         p["size"] = os.path.getsize(old_zip)
     json.dump(oldfeed, open(os.path.join(site, "updates_oldcheck.json"), "w", encoding="utf-8"), indent=1)
     code, log, t = self_update("game_self_old", "http://127.0.0.1:%d/updates_oldcheck.json" % PORT)
-    check("launcher inside the game folder: update ok (patch with the old check)", code == 0 and t == tree(new) and "skips the launcher" in log, log)
+    # 1.4.1 applies patches itself (Patcher.cs), so the script's check no longer runs from the launcher
+    check("launcher inside the game folder: update ok (patch with the old check)", code == 0 and t == tree(new), log)
     # the game itself running from the folder still blocks the (new) patch script
     blocked = os.path.join(OUT, "game_running")
     shutil.copytree(old, blocked)
@@ -262,6 +264,14 @@ try:
         pinger.kill()
     check("game running from the folder: patch refused", r.returncode != 0 and "Close the game first" in (r.stdout + r.stderr), r.stdout + r.stderr)
     check("game running: folder unchanged", json.load(open(os.path.join(blocked, "release_manifest.json")))["version"] == old_v)
+    # the launcher's own patcher (1.4.1) refuses too
+    pinger = subprocess.Popen([fake_game, "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        code, log = cli("update", "--dir", blocked, "--mirror", "EU")
+    finally:
+        pinger.kill()
+    check("game running: launcher update refused", code == 1 and "running" in log, log)
+    check("game running: folder unchanged after the launcher", json.load(open(os.path.join(blocked, "release_manifest.json")))["version"] == old_v)
 
     # reinstall over a damaged old game: player files and the player's client.config.json stay
     re_game = os.path.join(OUT, "game_re")
@@ -293,7 +303,11 @@ try:
     check("server: files installed", os.path.exists(os.path.join(server, "ConsoleApp.exe")) and os.path.exists(os.path.join(server, "_References", "Assembly-CSharp.dll")))
     check("server: profile kept", open(os.path.join(server, "profiles", "abc", "character.json"), "rb").read() == b"mine")
     cfg = json.load(open(os.path.join(server, "Files", "configs", "server.json"), encoding="utf-8"))
-    check("server: own config kept, gameServerPath = installed game", cfg["ip"] == "26.1.2.3" and cfg["matchmaking"]["gameServerPath"] == os.path.join(re_game, "Escape from Tarkov Alpha.exe").replace("\\", "/"), cfg)
+    check("server: own config kept, gameServerPath = \"\" (bundled game server, the default)", cfg["ip"] == "26.1.2.3" and cfg["matchmaking"]["gameServerPath"] == "", cfg)
+    check("server: bundled game server installed", os.path.exists(os.path.join(server, "GameServer", "Escape from Tarkov Alpha.exe")))
+    code, log = cli("server", "--dir", server, "--mirror", "EU", "--game", re_game, "--no-bundled-server")
+    cfg = json.load(open(os.path.join(server, "Files", "configs", "server.json"), encoding="utf-8"))
+    check("server: --no-bundled-server --game = installed game", code == 0 and cfg["matchmaking"]["gameServerPath"] == os.path.join(re_game, "Escape from Tarkov Alpha.exe").replace("\\", "/"), cfg)
     check("server: version file = release tag", open(os.path.join(server, "server_version.txt")).read().strip() == "v1.0")
     check("server: checked against the GitHub digest", "Checking the server" in log, log)
     code, log = cli("server", "--dir", os.path.join(OUT, "server_na"), "--mirror", "NA")

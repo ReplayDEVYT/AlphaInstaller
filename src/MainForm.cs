@@ -1,4 +1,4 @@
-// The installer window: NEWS / GAME / SERVER tabs, status line and progress bar at the bottom.
+// The installer window: NEWS / GAME / SERVER / MODS / SDK / LAUNCHER tabs, status line and progress bar at the bottom.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -28,8 +28,31 @@ namespace EftInstaller
         Color resultColor = Theme.Text;
         bool closeWhenDone;
 
-        readonly TkTab tabNews = new TkTab("News"), tabGame = new TkTab("Game"), tabServer = new TkTab("Server"), tabLauncher = new TkTab("Launcher");
-        readonly Panel pageNews = Page(), pageGame = Page(), pageServer = Page(), pageLauncher = Page();
+        readonly TkTab tabNews = new TkTab("News"), tabGame = new TkTab("Game"), tabServer = new TkTab("Server"), tabLauncher = new TkTab("Launcher"),
+            tabMods = new TkTab("Mods"), tabSdk = new TkTab("SDK");
+        readonly Panel pageNews = Page(), pageGame = Page(), pageServer = Page(), pageLauncher = Page(), pageMods = Page(), pageSdk = Page();
+        // by Settings.Tab index (0 news, 1 game, 2 server, 3 launcher, 4 mods, 5 sdk); shown in the order of TabOrder
+        TkTab[] tabs;
+        Panel[] pages;
+        static readonly int[] TabOrder = { 0, 1, 2, 4, 5, 3 };
+
+        // 1.5: MODS tab (the server's Mods folder + the site's catalog)
+        ModCatalog catalog;
+        readonly TkLabel mFolder = new TkLabel("", 13) { Color = Theme.TextDim };
+        readonly TkList modList = new TkList(), catalogList = new TkList();
+        readonly TkFeed catalogNotes = new TkFeed();
+        readonly TkButton mInstallZip = new TkButton("Install .zip"), mRemove = new TkButton("Remove"), mOpen = new TkButton("Open folder"),
+            mRefresh = new TkButton("Refresh"), mInstall = new TkButton("Install mod", true);
+
+        // 1.5: SDK tab (the Recon Modding SDK, its updates, Unity 5.3.6p6)
+        readonly TkInput sdkDir = new TkInput();
+        readonly TkLabel kInstalled = Value(), kLatest = Value(), kDownload = Value(), kUnity = Value();
+        readonly TkLabel kNote = new TkLabel("", 13) { Color = Theme.TextDim, Wrap = true };
+        readonly TkFeed sdkNotes = new TkFeed();
+        readonly TkButton kBrowse = new TkButton("Browse"), kFindUnity = new TkButton("Find Unity.exe"), kGetUnity = new TkButton("Download Unity"),
+            kOpen = new TkButton("Open folder"), kReinstall = new TkButton("Reinstall"), kMain = new TkButton("Install SDK", true);
+
+        bool prompted;
         readonly TkLabel status = new TkLabel("", 15), detail = new TkLabel("", 14) { Align = StringAlignment.Far, Color = Theme.TextDim };
         readonly TkProgress bar = new TkProgress();
         readonly TkButton cancel = new TkButton("Cancel");
@@ -49,6 +72,7 @@ namespace EftInstaller
         readonly TkInput serverDir = new TkInput();
         readonly TkLabel sInstalled = Value(), sLatest = Value(), sDownload = Value(), sState = Value();
         readonly TkLabel sPorts = new TkLabel("", 14) { Color = Theme.TextDim };
+        readonly TkCheck useBundled = new TkCheck("Run raids with the server's bundled game server (recommended)");
         readonly TkCheck useGame = new TkCheck("Run raids with the installed game (sets gameServerPath)");
         readonly TkFeed serverNotes = new TkFeed();
         readonly TkButton sOpen = new TkButton("Open folder"), sConfig = new TkButton("Config"),
@@ -87,16 +111,16 @@ namespace EftInstaller
             Icon = Theme.AppIcon();
             KeyPreview = true;
 
-            foreach (TkTab t in new[] { tabNews, tabGame, tabServer, tabLauncher }) Controls.Add(t);
-            Place(tabNews, 24, 158, 150, 36);
-            Place(tabGame, 182, 158, 150, 36);
-            Place(tabServer, 340, 158, 150, 36);
-            Place(tabLauncher, 498, 158, 150, 36);
-            tabNews.Click += (s, e) => ShowTab(0);
-            tabGame.Click += (s, e) => ShowTab(1);
-            tabServer.Click += (s, e) => ShowTab(2);
-            tabLauncher.Click += (s, e) => ShowTab(3);
-            foreach (Panel p in new[] { pageNews, pageGame, pageServer, pageLauncher })
+            tabs = new[] { tabNews, tabGame, tabServer, tabLauncher, tabMods, tabSdk };
+            pages = new[] { pageNews, pageGame, pageServer, pageLauncher, pageMods, pageSdk };
+            for (int i = 0; i < TabOrder.Length; i++)
+            {
+                int index = TabOrder[i];
+                Controls.Add(tabs[index]);
+                Place(tabs[index], 24 + i * 158, 158, 150, 36);
+                tabs[index].Click += (s, e) => ShowTab(index);
+            }
+            foreach (Panel p in pages)
             {
                 Controls.Add(p);
                 Place(p, 0, 206, W, 352);
@@ -123,11 +147,35 @@ namespace EftInstaller
             BuildGame();
             BuildServer();
             BuildLauncher();
+            BuildMods();
+            BuildSdk();
             ShowTab(settings.Tab);
 
             timer.Tick += (s, e) => Tick();
             timer.Start();
             MouseDown += DragWindow;
+            // 1.5: after Windows was locked, asleep or changed the display, everything is drawn again
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnSystemChanged;
+            Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemChanged;
+        }
+
+        void OnSystemChanged(object sender, EventArgs e)
+        {
+            try { BeginInvoke((Action)(() => Invalidate(true))); } catch (Exception) { }
+        }
+
+        void OnPowerChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            OnSystemChanged(sender, e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            Microsoft.Win32.SystemEvents.SessionSwitch -= OnSystemChanged;
+            Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemChanged;
+            base.OnFormClosed(e);
         }
 
         // ------------------------------------------------------------------ layout helpers
@@ -156,16 +204,14 @@ namespace EftInstaller
 
         void ShowTab(int index)
         {
+            if (index < 0 || index >= tabs.Length) index = 1;
             settings.Tab = index;
-            tabNews.Selected = index == 0;
-            tabGame.Selected = index == 1;
-            tabServer.Selected = index == 2;
-            tabLauncher.Selected = index == 3;
-            pageNews.Visible = index == 0;
-            pageGame.Visible = index == 1;
-            pageServer.Visible = index == 2;
-            pageLauncher.Visible = index == 3;
-            foreach (TkTab t in new[] { tabNews, tabGame, tabServer, tabLauncher }) t.Invalidate();
+            for (int i = 0; i < tabs.Length; i++)
+            {
+                tabs[i].Selected = i == index;
+                pages[i].Visible = i == index;
+                tabs[i].Invalidate();
+            }
         }
 
         void BuildNews()
@@ -234,10 +280,24 @@ namespace EftInstaller
             p.Controls.Add(sPorts);
             Place(sPorts, 24, 178, 496, 22);
 
+            // raid servers: the bundled stripped game server (default) or the installed game; one at most
+            p.Controls.Add(useBundled);
+            Place(useBundled, 24, 208, 496, 26);
             p.Controls.Add(useGame);
-            Place(useGame, 24, 214, 496, 26);
+            Place(useGame, 24, 238, 496, 26);
+            if (settings.UseBundled) settings.UseGame = false;
+            useBundled.Checked = settings.UseBundled;
             useGame.Checked = settings.UseGame;
-            useGame.CheckedChanged += (s, e) => settings.UseGame = useGame.Checked;
+            useBundled.CheckedChanged += (s, e) =>
+            {
+                settings.UseBundled = useBundled.Checked;
+                if (useBundled.Checked) useGame.Checked = false;
+            };
+            useGame.CheckedChanged += (s, e) =>
+            {
+                settings.UseGame = useGame.Checked;
+                if (useGame.Checked) useBundled.Checked = false;
+            };
 
             Caption(p, "Hosting", 544, 8, 300);
             p.Controls.Add(serverNotes);
@@ -252,14 +312,14 @@ namespace EftInstaller
             sConfig.Click += (s, e) => ServerConfig();
             sInstall.Click += (s, e) => Run("Server", j =>
             {
-                Ops.InstallServer(feed, settings.ServerDir, settings.GameDir, settings.UseGame, j);
+                Ops.InstallServer(feed, settings.ServerDir, settings.GameDir, settings.UseBundled, settings.UseGame, j);
                 Ops.ServerShortcut(settings.ServerDir, j);
             }, "The server is installed. Press START SERVER to run it.");
             sStart.Click += (s, e) =>
             {
                 try
                 {
-                    Ops.EnsureServerConfig(settings.ServerDir, settings.UseGame ? Ops.GameExePath(settings.GameDir) : null, new Job());
+                    Ops.EnsureServerConfig(settings.ServerDir, Ops.RaidClient(settings.ServerDir, settings.GameDir, settings.UseBundled, settings.UseGame), new Job());
                     // first start: open the server's ports in Windows Firewall (asks once for administrator rights)
                     string firewall = Firewall.FirstStart(settings.ServerDir);
                     Ops.StartServer(settings.ServerDir);
@@ -282,10 +342,11 @@ namespace EftInstaller
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 string chosen = dialog.SelectedPath;
                 // an empty or foreign folder gets its own subfolder, so the game never spreads over e.g. D:\
-                bool isGame = input == gameDir;
-                string marker = isGame ? Ops.GameExe : Ops.ServerExe;
-                if (!File.Exists(Path.Combine(chosen, marker)) && Directory.EnumerateFileSystemEntries(chosen).Any())
-                    chosen = Path.Combine(chosen, isGame ? "Escape from Tarkov Alpha" : "Escape from Tarkov Alpha Server");
+                bool isGame = input == gameDir, isSdk = input == sdkDir;
+                string marker = isSdk ? "release_manifest.json" : isGame ? Ops.GameExe : Ops.ServerExe;
+                bool sdkProject = isSdk && Directory.Exists(Path.Combine(chosen, "ProjectSettings"));
+                if (!File.Exists(Path.Combine(chosen, marker)) && !sdkProject && Directory.EnumerateFileSystemEntries(chosen).Any())
+                    chosen = Path.Combine(chosen, isSdk ? "Recon Modding SDK" : isGame ? "Escape from Tarkov Alpha" : "Escape from Tarkov Alpha Server");
                 input.Text = chosen;
             }
         }
@@ -300,11 +361,12 @@ namespace EftInstaller
         {
             try
             {
-                Ops.EnsureServerConfig(settings.ServerDir, settings.UseGame ? Ops.GameExePath(settings.GameDir) : null, new Job());
-                using (var dialog = new ServerConfigForm(settings.ServerDir, settings.GameDir, settings.UseGame))
+                Ops.EnsureServerConfig(settings.ServerDir, Ops.RaidClient(settings.ServerDir, settings.GameDir, settings.UseBundled, settings.UseGame), new Job());
+                using (var dialog = new ServerConfigForm(settings.ServerDir, settings.GameDir, settings.UseGame, settings.UseBundled))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     // the installed game as match client is kept up to date on every start (EnsureServerConfig)
+                    useBundled.Checked = dialog.UseBundledServer;
                     useGame.Checked = dialog.UseInstalledGame;
                     settings.Save();
                     Result(Ops.ServerRunning(settings.ServerDir) ? "Server config saved. Restart the server to use it." : "Server config saved.", Theme.Good);
@@ -420,6 +482,9 @@ namespace EftInstaller
 
         Action pendingRestart;
 
+        /// <summary>1.5: run on the UI thread when the running operation finished (after its result).</summary>
+        Action pendingDone;
+
         public void ShowUpdated(string from)
         {
             settings.Tab = 3;
@@ -483,6 +548,340 @@ namespace EftInstaller
             }
         }
 
+        // ------------------------------------------------------------------ MODS tab (1.5)
+
+        List<ServerMod> serverMods = new List<ServerMod>();
+
+        string ModsDir { get { return Mods.Folder(settings.ServerDir); } }
+
+        bool ServerInstalled { get { return Ops.ServerVersion(settings.ServerDir) != null; } }
+
+        void BuildMods()
+        {
+            Panel p = pageMods;
+            Caption(p, "Server mods", 24, 8, 200);
+            p.Controls.Add(mFolder);
+            Place(mFolder, 130, 6, 390, 20);
+            p.Controls.Add(modList);
+            Place(modList, 24, 30, 496, 254);
+            Caption(p, "Mod catalog", 544, 8, 300);
+            p.Controls.Add(catalogList);
+            Place(catalogList, 544, 30, 432, 150);
+            p.Controls.Add(catalogNotes);
+            Place(catalogNotes, 544, 188, 432, 96);
+            foreach (TkButton b in new[] { mInstallZip, mRemove, mOpen, mRefresh, mInstall }) p.Controls.Add(b);
+            Place(mInstallZip, 24, 298, 150, 44);
+            Place(mRemove, 184, 298, 150, 44);
+            Place(mOpen, 344, 298, 176, 44);
+            Place(mRefresh, 544, 298, 150, 44);
+            Place(mInstall, 704, 298, 272, 44);
+
+            modList.CheckClicked += index =>
+            {
+                if (job != null || index < 0 || index >= serverMods.Count) return;
+                ServerMod mod = serverMods[index];
+                try
+                {
+                    Mods.SetEnabled(ModsDir, mod.Guid, !mod.Enabled);
+                    Result(mod.Name + (mod.Enabled ? " is off." : " is on.") + RestartHint(), Theme.Good);
+                }
+                catch (Exception ex)
+                {
+                    Result("Could not change " + mod.Name + ": " + ex.Message, Theme.Bad);
+                }
+                RefreshState();
+            };
+            modList.SelectedChanged += (s, e) => RefreshMods(job != null);
+            catalogList.SelectedChanged += (s, e) => RefreshMods(job != null);
+            mInstallZip.Click += (s, e) =>
+            {
+                using (var dialog = new OpenFileDialog { Title = "Mod to install on the server", Filter = "Mod (*.zip)|*.zip", CheckFileExists = true })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    string zip = dialog.FileName, dir = ModsDir, hint = RestartHint();
+                    string guid = null;
+                    pendingDone = () => { if (guid != null) Result("Installed the mod " + guid + "." + hint, Theme.Good); };
+                    Run("Mod", j => { guid = Mods.InstallZip(zip, dir, j); }, null);
+                }
+            };
+            mRemove.Click += (s, e) =>
+            {
+                TkRow row = modList.SelectedRow;
+                if (row == null || job != null) return;
+                if (MessageBox.Show(this, "Remove the mod " + row.Title + " from the server?\n\n" + Path.Combine(ModsDir, row.Key), "Remove mod",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                try
+                {
+                    Mods.Remove(ModsDir, row.Key);
+                    Result("Removed the mod " + row.Title + "." + RestartHint(), Theme.Good);
+                }
+                catch (Exception ex)
+                {
+                    Result("Could not remove " + row.Title + ": " + ex.Message, Theme.Bad);
+                }
+                RefreshState();
+            };
+            mOpen.Click += (s, e) =>
+            {
+                try { Directory.CreateDirectory(ModsDir); } catch (Exception) { }
+                OpenFolder(ModsDir);
+            };
+            mRefresh.Click += (s, e) => ReloadCatalog();
+            mInstall.Click += (s, e) =>
+            {
+                CatalogMod mod = SelectedCatalogMod();
+                if (mod == null) return;
+                string dir = ModsDir, hint = RestartHint();
+                Run("Mod", j => Mods.InstallFromCatalog(mod, dir, j), "Installed " + mod.Name + " " + (mod.Version ?? "") + "." + hint);
+            };
+            catalogList.SetRows(null, "Loading the mod catalog...");
+        }
+
+        string RestartHint()
+        {
+            return Ops.ServerRunning(settings.ServerDir) ? " Restart the server to load mod changes." : "";
+        }
+
+        void ReloadCatalog()
+        {
+            catalogList.SetRows(null, "Loading the mod catalog...");
+            Feed f = feed;
+            var thread = new Thread(() =>
+            {
+                ModCatalog c = ModCatalog.Load(Config.ModsFor(f));
+                try { BeginInvoke((Action)(() => CatalogLoaded(c))); }
+                catch (InvalidOperationException) { }
+            }) { IsBackground = true };
+            thread.Start();
+        }
+
+        CatalogMod SelectedCatalogMod()
+        {
+            TkRow row = catalogList.SelectedRow;
+            return row != null && catalog != null ? catalog.Find(row.Key) : null;
+        }
+
+        void RefreshMods(bool busy)
+        {
+            bool server = ServerInstalled;
+            string dir = ModsDir;
+            mFolder.Set(server ? dir : "Install the server first (SERVER tab).", Theme.TextDim);
+            try { serverMods = server ? Mods.List(dir) : new List<ServerMod>(); }
+            catch (Exception) { serverMods = new List<ServerMod>(); }
+            bool updates = false;
+            var rows = new List<TkRow>();
+            foreach (ServerMod m in serverMods)
+            {
+                CatalogMod c = catalog != null ? catalog.Find(m.Guid) : null;
+                bool newer = c != null && !string.IsNullOrEmpty(c.Version) && Launcher.Compare(c.Version, m.Version ?? "0") > 0;
+                updates |= newer;
+                string detail = (string.IsNullOrEmpty(m.Author) ? "" : "by " + m.Author + "   ") + (m.Side ?? "") + (m.Error != null ? "   " + m.Error : "");
+                rows.Add(new TkRow
+                {
+                    Key = m.Guid, Title = m.Name + (string.IsNullOrEmpty(m.Version) ? "" : "  " + m.Version), Detail = detail.Trim(),
+                    HasCheck = true, Checked = m.Enabled, Dim = !m.Enabled || m.Error != null,
+                    Right = newer ? "UPDATE " + c.Version : m.Error != null ? "ERROR" : !m.Enabled ? "OFF" : m.Required ? "REQUIRED" : "",
+                    RightColor = newer ? Theme.Notify : m.Error != null ? Theme.Bad : Theme.TextDim,
+                });
+            }
+            modList.SetRows(rows, server ? "No mods on this server yet. Install one from the catalog or a .zip (a mod built with the SDK).\n\nThe box in front of a mod turns it on or off for everyone (Mods\\mods_state.json)." : "Install the server first (SERVER tab): mods live in its Mods folder.");
+
+            var crows = new List<TkRow>();
+            if (catalog != null)
+                foreach (CatalogMod c in catalog.Mods)
+                {
+                    ServerMod have = serverMods.FirstOrDefault(m => string.Equals(m.Guid, c.Guid, StringComparison.OrdinalIgnoreCase));
+                    bool newer = have != null && !string.IsNullOrEmpty(c.Version) && Launcher.Compare(c.Version, have.Version ?? "0") > 0;
+                    crows.Add(new TkRow
+                    {
+                        Key = c.Guid, Title = c.Name, Detail = ((c.Version ?? "") + (string.IsNullOrEmpty(c.Author) ? "" : "   by " + c.Author) + (c.Size > 0 ? "   " + Ops.Size(c.Size) : "")).Trim(),
+                        Right = have == null ? "" : newer ? "UPDATE" : "INSTALLED", RightColor = newer ? Theme.Notify : Theme.Good,
+                    });
+                }
+            // (user, 2026-12-07) an empty catalog (or none on the site): "No mods available yet"
+            catalogList.SetRows(crows, catalog == null ? "Loading the mod catalog..." : catalog.Error ?? "No mods available yet.");
+
+            CatalogMod sel = SelectedCatalogMod();
+            ServerMod installedSel = sel != null ? serverMods.FirstOrDefault(m => string.Equals(m.Guid, sel.Guid, StringComparison.OrdinalIgnoreCase)) : null;
+            bool selNewer = sel != null && installedSel != null && !string.IsNullOrEmpty(sel.Version) && Launcher.Compare(sel.Version, installedSel.Version ?? "0") > 0;
+            if (sel != null)
+                catalogNotes.SetBlocks(new List<TkBlock> { new TkBlock {
+                    Title = sel.Name + (string.IsNullOrEmpty(sel.Version) ? "" : " " + sel.Version), Date = sel.Date,
+                    Body = ((sel.Description ?? "") + (string.IsNullOrEmpty(sel.Notes) ? "" : "\n\n" + sel.Notes) + "\n\nId: " + sel.Guid + (string.IsNullOrEmpty(sel.Side) ? "" : ", " + sel.Side)).Trim(),
+                    Url = sel.Page } }, "");
+            else catalogNotes.SetBlocks(null, catalog != null && catalog.Mods.Count > 0 ? "Pick a mod to see what it does." : "");
+            mInstall.Text = installedSel == null ? "Install mod" : selNewer ? "Update mod" : "Installed";
+            mInstall.Enabled = !busy && server && sel != null && (installedSel == null || selNewer);
+            mRemove.Enabled = !busy && modList.SelectedRow != null;
+            mInstallZip.Enabled = !busy && server;
+            mOpen.Enabled = server;
+            mRefresh.Enabled = !busy;
+            SetBadge(tabMods, updates);
+        }
+
+        // ------------------------------------------------------------------ SDK tab (1.5)
+
+        string unityFound;
+        int unityCheckedTick = -1000;
+
+        void BuildSdk()
+        {
+            Panel p = pageSdk;
+            Caption(p, "SDK folder", 24, 8, 300);
+            p.Controls.Add(sdkDir);
+            Place(sdkDir, 24, 30, 380, 38);
+            sdkDir.Text = settings.SdkDir;
+            sdkDir.Box.TextChanged += (s, e) => { settings.SdkDir = sdkDir.Text.Trim(); RefreshState(); };
+            p.Controls.Add(kBrowse);
+            Place(kBrowse, 412, 30, 108, 38);
+            kBrowse.Click += (s, e) => Browse(sdkDir, "Folder for the Recon Modding SDK");
+
+            InfoLine(p, "Installed", kInstalled, 24, 82);
+            InfoLine(p, "Latest", kLatest, 24, 106);
+            InfoLine(p, "Download", kDownload, 24, 130);
+            InfoLine(p, "Unity", kUnity, 24, 154);
+            p.Controls.Add(kNote);
+            Place(kNote, 24, 182, 496, 48);
+            p.Controls.Add(kFindUnity);
+            Place(kFindUnity, 24, 238, 170, 38);
+            p.Controls.Add(kGetUnity);
+            Place(kGetUnity, 204, 238, 190, 38);
+
+            Caption(p, "What's new", 544, 8, 300);
+            p.Controls.Add(sdkNotes);
+            Place(sdkNotes, 544, 30, 432, 254);
+
+            foreach (TkButton b in new[] { kOpen, kReinstall, kMain }) p.Controls.Add(b);
+            Place(kOpen, 24, 298, 150, 44);
+            Place(kReinstall, 544, 298, 140, 44);
+            Place(kMain, 696, 298, 280, 44);
+            kOpen.Click += (s, e) => OpenFolder(settings.SdkDir);
+            kReinstall.Click += (s, e) => Run("SDK", j => Sdk.Install(feed.Sdk, CurrentMirror, settings.SdkDir, j), "The SDK was reinstalled.");
+            kMain.Click += (s, e) => SdkMain();
+            kFindUnity.Click += (s, e) =>
+            {
+                using (var dialog = new OpenFileDialog { Title = "Unity 5.3.6p6's Unity.exe (its Editor folder)", Filter = "Unity.exe|Unity.exe|Programs (*.exe)|*.exe", CheckFileExists = true })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    string version = Sdk.UnityVersionOf(dialog.FileName);
+                    if (version != Sdk.UnityVersion)
+                    {
+                        Result("That is Unity " + (version ?? "?") + ". The SDK needs Unity " + Sdk.UnityVersion + ".", Theme.Bad);
+                        return;
+                    }
+                    settings.UnityExe = dialog.FileName;
+                    settings.Save();
+                    unityCheckedTick = -1000;
+                    Result("Unity " + Sdk.UnityVersion + " set: " + dialog.FileName, Theme.Good);
+                    RefreshState();
+                }
+            };
+            kGetUnity.Click += (s, e) =>
+            {
+                if (MessageBox.Show(this, "Download Unity " + Sdk.UnityVersion + " (64-bit, " + Ops.Size(Sdk.UnityInstallerSize) + ") from Unity's archive and start its installer?\n\n" +
+                    "Install it where you like; the launcher looks for it in the usual places (else use FIND UNITY.EXE).", "Unity " + Sdk.UnityVersion,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                string dir = settings.SdkDir;
+                Run("Unity", j => Sdk.DownloadUnity(dir, j), "Unity's installer is running. When it is done, come back here: OPEN SDK starts the SDK in it.");
+            };
+            sdkNotes.SetBlocks(null, "");
+        }
+
+        void SdkMain()
+        {
+            if (kMain.Text == "Open SDK")
+            {
+                try
+                {
+                    string unity = Sdk.FindUnity(settings.UnityExe);
+                    if (unity == null) { Result("Unity " + Sdk.UnityVersion + " was not found: DOWNLOAD UNITY or FIND UNITY.EXE.", Theme.Bad); return; }
+                    Sdk.Open(unity, settings.SdkDir, settings.GameDir);
+                    settings.Save();
+                    bool first = !Directory.Exists(Path.Combine(settings.SdkDir, "Library"));
+                    Result("Unity is starting the SDK (Direct3D 9)." + (first ? " The first start imports the whole project and takes a while." : ""), Theme.Good);
+                }
+                catch (Exception ex)
+                {
+                    Result(ex.Message, Theme.Bad);
+                }
+            }
+            else if (kMain.Text == "Update SDK")
+                Run("SDK", j => Sdk.Update(feed.Sdk, CurrentMirror, settings.SdkDir, j), "The SDK is up to date.");
+            else
+                Run("SDK", j => Sdk.Install(feed.Sdk, CurrentMirror, settings.SdkDir, j), "The SDK is installed. OPEN SDK starts it in Unity " + Sdk.UnityVersion + ".");
+        }
+
+        void RefreshSdk(bool busy)
+        {
+            Feed sf = feed != null ? feed.Sdk : null;
+            Mirror mirror = CurrentMirror;
+            string dir = settings.SdkDir;
+            Manifest installed = Manifest.Read(dir);
+            bool project = installed == null && !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "ProjectSettings", "ProjectVersion.txt"));
+            List<Patch> chain = sf != null && installed != null ? sf.Chain(installed.Version, sf.Latest) : null;
+            List<Patch> baseChain = null;
+            Release installBase = sf != null ? sf.InstallBase(mirror, out baseChain) : null;
+            bool upToDate = sf != null && installed != null && installed.Version == sf.Latest;
+            kInstalled.Set(installed != null ? (sf != null ? sf.NameOf(installed.Version) : installed.Version) + (upToDate ? "  (up to date)" : "")
+                : project ? "an SDK project (no release_manifest.json)" : "not installed", installed != null ? (upToDate ? Theme.Good : Theme.Text) : Theme.TextDim);
+            Release latest = sf != null ? sf.LatestRelease : null;
+            kLatest.Set(sf == null ? (feed == null ? (feedError != null ? "update site not reachable" : "checking...") : "no SDK on the update site yet")
+                : sf.NameOf(sf.Latest) + (latest != null && !string.IsNullOrEmpty(latest.Date) ? "   " + latest.Date : ""), sf == null ? Theme.TextDim : Theme.Text);
+            if (sf != null && installed != null && !upToDate && chain != null)
+                kDownload.Set(chain.Count + " update" + (chain.Count == 1 ? "" : "s") + ", " + Ops.Size(chain.Sum(x => x.Size)), Theme.Text);
+            else if (sf != null && installed != null && !upToDate)
+                kDownload.Set("no update path from this version: use REINSTALL", Theme.Bad);
+            else if (sf != null && installed == null && installBase != null)
+            {
+                long bytes = installBase.Full.Size + baseChain.Sum(x => x.Size);
+                kDownload.Set((bytes > 0 ? Ops.Size(bytes) : "size unknown") + (installBase.Full.UnpackedSize > 0 ? ",  " + Ops.Size(installBase.Full.UnpackedSize) + " installed" : ""), Theme.Text);
+            }
+            else kDownload.Set(upToDate ? "nothing to download" : "-", Theme.TextDim);
+
+            // Unity: looked for at most every 15 s (registry and drives)
+            if (unityCheckedTick < 0 || refreshTick - unityCheckedTick >= 300)
+            {
+                unityCheckedTick = refreshTick;
+                unityFound = Sdk.FindUnity(settings.UnityExe);
+            }
+            kUnity.Set(unityFound != null ? Sdk.UnityVersion + "   " + unityFound : "Unity " + Sdk.UnityVersion + " not found", unityFound != null ? Theme.Good : Theme.Bad);
+            bool gameThere = File.Exists(Ops.GameExePath(settings.GameDir) ?? "");
+            kNote.Set(unityFound == null
+                ? "The SDK is a Unity " + Sdk.UnityVersion + " project. DOWNLOAD UNITY gets Unity's 64-bit installer from Unity's archive; FIND UNITY.EXE if it is installed somewhere else."
+                : "OPEN SDK starts Unity with Direct3D 9 (the game's shaders need it)" + (gameThere ? " and your game folder (Play Map, item previews)." : ". Install the game too: Play Map and the item previews use it."), Theme.TextDim);
+            kGetUnity.Enabled = !busy;
+            kFindUnity.Enabled = !busy;
+
+            bool open = Sdk.OpenInUnity(dir);
+            if (installed == null && !project)
+            {
+                kMain.Text = "Install SDK";
+                kMain.Enabled = !busy && sf != null && installBase != null && !string.IsNullOrEmpty(dir);
+            }
+            else if (installed != null && !upToDate && chain != null)
+            {
+                kMain.Text = "Update SDK";
+                kMain.Enabled = !busy && !open;
+            }
+            else
+            {
+                kMain.Text = open ? "SDK is open" : "Open SDK";
+                kMain.Enabled = !busy && !open && unityFound != null;
+            }
+            kReinstall.Enabled = !busy && !open && installed != null && installBase != null;
+            kOpen.Enabled = Directory.Exists(dir);
+            kBrowse.Enabled = !busy;
+            sdkDir.Enabled = !busy;
+
+            var notes = new List<TkBlock>();
+            if (sf != null)
+                foreach (Release r in sf.NewerThan(installed != null ? installed.Version : null).Take(installed != null ? 50 : 3))
+                    notes.Add(new TkBlock { Title = r.Name ?? r.Version, Date = r.Date, Body = r.Notes });
+            sdkNotes.SetBlocks(notes, sf == null ? "The Recon Modding SDK: make items, traders, quests and maps for the game in Unity, and build them into mods for a server (MODS tab)."
+                : upToDate ? "You have the latest SDK." : "No release notes.");
+            SetBadge(tabSdk, sf != null && installed != null && !upToDate);
+        }
+
         // ------------------------------------------------------------------ feed and state
 
         public void LoadFeedAsync()
@@ -514,7 +913,8 @@ namespace EftInstaller
                 LauncherRelease l;
                 try { l = Launcher.Find(f); }
                 catch (Exception ex) { l = new LauncherRelease { Error = ex.Message }; }
-                try { BeginInvoke((Action)(() => FeedLoaded(f, error, n, nError, l))); }
+                ModCatalog c = ModCatalog.Load(Config.ModsFor(f));
+                try { BeginInvoke((Action)(() => { catalog = c; FeedLoaded(f, error, n, nError, l); })); }
                 catch (InvalidOperationException) { }
             }) { IsBackground = true };
             thread.Start();
@@ -533,6 +933,29 @@ namespace EftInstaller
             newsFeed.SetBlocks(news, newsError ?? (string.IsNullOrEmpty(Config.NewsFor(feed)) ? "No news." : "No news yet."));
             if (feedError != null) Result(feedError, Theme.Bad);
             RefreshState();
+            PromptUpdates();
+        }
+
+        /// <summary>Screenshot / tests: the catalog without the background load.</summary>
+        public void CatalogLoaded(ModCatalog c)
+        {
+            catalog = c;
+            RefreshState();
+        }
+
+        /// <summary>1.5 (user: "The launcher needs an update prompt or tab notification to show that there are new
+        /// updates"): once per start, after the update site was read, the status line names what has an update (the tabs
+        /// carry a dot, Badges).</summary>
+        void PromptUpdates()
+        {
+            if (prompted || feed == null || job != null) return;
+            prompted = true;
+            var names = new List<string>();
+            for (int i = 0; i < TabOrder.Length; i++)
+                if (tabs[TabOrder[i]].Badge) names.Add(tabs[TabOrder[i]].Text.ToUpperInvariant());
+            if (names.Count == 0) return;
+            Result("Updates available: " + string.Join(", ", names) + ". The marked tab" + (names.Count == 1 ? " has it." : "s have them."), Theme.Notify);
+            Program.Log("updates available: " + string.Join(", ", names));
         }
 
         void RefreshState()
@@ -641,7 +1064,7 @@ namespace EftInstaller
             {
                 Title = "Hosting your own server",
                 Body = "The server keeps accounts, profiles, traders and quests, and starts a raid server for each match " +
-                       "(the installed game runs it, without a window).\n\n" +
+                       "(the game server bundled with the server runs it, without a window; or the installed game, if you pick that).\n\n" +
                        "Playing alone: start the server, then pick it in the game's server list (SERVER button on the login screen, address 127.0.0.1, port 6969).\n\n" +
                        "Playing with others: they connect to your address. Forward TCP for the server's port and UDP for the raid ports " +
                        "in your router, or use a VPN such as Radmin VPN or ZeroTier and set the server address and the raid address in CONFIG to that address.\n\n" +
@@ -650,6 +1073,20 @@ namespace EftInstaller
             serverNotes.SetBlocks(hosting, "");
 
             RefreshLauncher(busy);
+            RefreshMods(busy);
+            RefreshSdk(busy);
+
+            // 1.5: update marks on the tabs
+            SetBadge(tabGame, feed != null && installed != null && !upToDate);
+            SetBadge(tabServer, serverInstalled && sr != null && sr.Error == null && !string.IsNullOrEmpty(sr.Version) && sv != "unknown" && sv != sr.Version);
+            SetBadge(tabLauncher, launcher != null && launcher.Error == null && Launcher.IsNewer(launcher));
+        }
+
+        static void SetBadge(TkTab tab, bool on)
+        {
+            if (tab.Badge == on) return;
+            tab.Badge = on;
+            tab.Invalidate();
         }
 
         bool showingVerify;
@@ -748,6 +1185,9 @@ namespace EftInstaller
             if (message != null) Result(message, color);
             else if (!showingVerify) Result("", Theme.Text);
             RefreshState();
+            Action done = pendingDone;
+            pendingDone = null;
+            if (done != null) done();
             Action restart = pendingRestart;
             pendingRestart = null;
             if (restart != null && !closeWhenDone) { restart(); return; }
@@ -768,6 +1208,8 @@ namespace EftInstaller
             }
             // folders change outside (game started, server window closed): check every 2 s
             if (++refreshTick % 40 == 0 && job == null) RefreshState();
+            // 1.5: a paint failed (TkControl.OnPaint): everything is drawn again, once a second at most
+            if (refreshTick % 20 == 0 && Program.TakeRepaint()) Invalidate(true);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -812,7 +1254,21 @@ namespace EftInstaller
             SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); // WM_NCLBUTTONDOWN, HTCAPTION
         }
 
+        /// <summary>1.5: guarded like TkControl's (a failed paint would leave the red-X state, see TkControl.OnPaint); also
+        /// run for every transparent control's background.</summary>
         protected override void OnPaint(PaintEventArgs e)
+        {
+            try { PaintWindow(e); }
+            catch (Exception ex) { Program.PaintFailed("MainForm", ex); }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            try { base.OnPaintBackground(e); }
+            catch (Exception ex) { Program.PaintFailed("MainForm background", ex); }
+        }
+
+        void PaintWindow(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -848,7 +1304,7 @@ namespace EftInstaller
                 Cursor = Cursors.Hand;
             }
 
-            protected override void OnPaint(PaintEventArgs e)
+            protected override void Render(PaintEventArgs e)
             {
                 Graphics g = e.Graphics;
                 Theme.Quality(g);
@@ -872,6 +1328,18 @@ namespace EftInstaller
             public DoubleBufferedPanel()
             {
                 SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs e)
+            {
+                try { base.OnPaintBackground(e); }
+                catch (Exception ex) { Program.PaintFailed("page background", ex); }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                try { base.OnPaint(e); }
+                catch (Exception ex) { Program.PaintFailed("page", ex); }
             }
         }
 

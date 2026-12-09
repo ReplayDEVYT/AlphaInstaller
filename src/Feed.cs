@@ -126,6 +126,11 @@ namespace EftInstaller
         public List<Patch> Patches = new List<Patch>();
         public ServerRelease Server;
         public Dictionary<string, object> LauncherEntry; // "launcher": where launcher updates are published (Launcher.Find)
+        /// <summary>1.5: "sdk": the Recon Modding SDK, a product of its own with the same parts as the game (latest,
+        /// releases with full downloads, patches; the game's mirrors). Null: the site offers no SDK.</summary>
+        public Feed Sdk;
+        /// <summary>1.5: "mods": the mod catalog (mods.json), absolute or relative to updates.json.</summary>
+        public string Mods;
 
         public Release LatestRelease { get { return Release(Latest); } }
 
@@ -205,9 +210,20 @@ namespace EftInstaller
         {
             var root = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(json) as Dictionary<string, object>;
             if (root == null) throw new FormatException("updates.json is not a JSON object");
+            Feed feed = Parse(root, null);
+            var sdk = Obj(root, "sdk");
+            if (sdk != null && Str(sdk, "latest") != null) feed.Sdk = Parse(sdk, feed.Mirrors);
+            feed.Mods = Str(root, "mods");
+            return feed;
+        }
+
+        /// <summary>One product (the game at the root, the SDK under "sdk"); mirrors: the root's, when it has none.</summary>
+        static Feed Parse(Dictionary<string, object> root, List<Mirror> mirrors)
+        {
             var feed = new Feed { Latest = Str(root, "latest"), News = Str(root, "news") };
             foreach (var m in Objects(root, "mirrors"))
                 feed.Mirrors.Add(new Mirror { Id = Str(m, "id"), Name = Str(m, "name") ?? Str(m, "id"), Base = Str(m, "base") });
+            if (feed.Mirrors.Count == 0 && mirrors != null) feed.Mirrors.AddRange(mirrors);
             foreach (var r in Objects(root, "releases"))
             {
                 var release = new Release { Version = Str(r, "version"), Name = Str(r, "name"), Date = Str(r, "date"), Notes = Str(r, "notes") };

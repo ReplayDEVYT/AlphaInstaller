@@ -14,8 +14,8 @@ powershell -ExecutionPolicy Bypass -File Tools\installer\AlphaInstaller\build_in
 
 Without `-Feed` it takes the game's own feed URL from `Unity\Assets\StreamingAssets\Reconstruction\update_feed.txt`.
 `-News` defaults to the feed's `news` field / `news.json` next to `updates.json`. `-Version` defaults to
-`version.txt`; `-LauncherRepo` (default `mizmii/AlphaInstaller`) and `-LauncherApi` (default `https://codeberg.org/api/v1`; GitHub:
-`https://api.github.com`) are where launcher updates are looked for.
+`version.txt`; `-LauncherRepo` (default `ReplayDEVYT/AlphaInstaller`) and `-LauncherApi` (default `https://api.github.com`; Codeberg:
+`https://codeberg.org/api/v1`) are where launcher updates are looked for.
 The site can be changed later without a rebuild: `installer.cfg` next to the exe (`feed=<URL>` / `news=<URL>`), or by
 the player on the LAUNCHER tab (stored in `HKCU\Software\EFTAlphaReconstruction\Installer`, `Feed`/`News`; wins over
 installer.cfg; USE DEFAULT clears it). With "Also use this site for the installed game's UPDATES button" the game's
@@ -48,6 +48,64 @@ exe, or none; its extra arguments (`gameServerArgs`); match mode (auto/dedicated
 = `servers[0].ip`), host public address (`hostPublicIp`), host port and the raid port range (`portStart`-`portEnd`).
 Values are checked (addresses, port ranges, server port outside the raid ports, the exe exists). Every other key of
 the file stays, in its order. OPEN SERVER.JSON opens the file in Notepad for the rest.
+
+Server 1.4.0 settings that are only in the file (all optional; documented in
+`ServerLib/Json/Classes/ServerConfig.Security.cs` and `ServerConfig.Bots.cs`):
+- `security.https.enabled` (default false): the server port speaks HTTPS. The certificate is `certs/server.pfx`
+  (`pfxPath`, `pfxPassword`), e.g. Let's Encrypt from win-acme exported as .pfx; without one a self-signed certificate is
+  made on first start (the game accepts it). The SHA-256 fingerprint is printed at start. Game servers on the same PC
+  use a plain listener on 127.0.0.1 (`localHttpPort`, default port + 1). `allowLegacyTls` adds TLS 1.0/1.1, needed only
+  by game servers running on another PC. Players then enter `https://` server addresses.
+- `security.allowLegacyAidSessions` (default false): accept clients before 0.5.0 (they send the account id as session).
+- `security.requireJoinTicket` (default true), `security.allowMatchIpAuth` (default true), `security.sessionIdleDays`
+  (7), `security.maxLoginFailures` / `loginLockMinutes`.
+- `rankIcons`: name icon per rank (`Owner`/`Admin` 1 = developer, `Moderator` 32 = chat moderator, 256 = emissary).
+- `bots`: `maxAlive` (8), `maxPerRaid` (15), `perMap` by location id (`bigmap`, `factory4`, `Woods`, `hvh`).
+- `Files/configs/permissions.json` (made from `permissions_base.json`): minimum rank per server command.
+
+## MODS tab (1.5)
+
+Left: the server's mod folder (`<server>/<server.json mods.folder, default Mods>/<guid>/mod.json`; folders starting
+with `_` or `.` are ignored) with an enable box per mod, written to `mods_state.json` (`{guid:{enabled,required}}`,
+missing = enabled). INSTALL .ZIP takes the zip's shallowest `mod.json` (guid from it, else the folder / zip name),
+stages it in `_install_<guid>` and keeps the old copy's `forced.json` and server-side configs; REMOVE asks first. A
+running server needs a restart to see changes (the tab says so).
+
+Right: the mod catalog, `mods.json` (feed key `"mods"`, default `../mods/mods.json` next to `versions/`):
+`{"format":1,"mods":[{guid,name,version,author,side,notes,page,url,sha256,size}]}`. INSTALL MOD downloads, checks the
+SHA-256 and installs like a zip. No catalog (404) or an empty one shows "No mods available yet." Entries:
+`make_patch.py mod HostSite\mods <mod.zip> --url <direct link> [--notes "..."] [--page <url>]`, removal
+`make_patch.py mod HostSite\mods --remove <guid>`. CLI: `mods-catalog`, `mods-install --guid <g> --dir <server>`.
+
+## SDK tab (1.5)
+
+Installs the Recon Modding SDK (a Unity 5.3.6p6 project) from the feed's `"sdk"` product (same format as the game:
+latest, releases with fullLinks, patches; it uses the root mirrors) into a folder of its own (default
+`%USERPROFILE%\Games\Recon Modding SDK`). Updates go through SDK patches; Unity's `Library/`, `Temp/`, `obj/`, `Logs/`,
+`UserSettings/`, `Build/`, `Screenshots/` and project files are never touched, `Mods/` and `Assets/Content/` (the
+modders' work) never removed. Unity 5.3.6p6 is found (uninstall keys, Program Files, `X:\5.3.6p6\Unity\Editor`, ...),
+picked by hand, or downloaded: Unity's own **64-bit** installer (revision 8f5aa09cf3e8). OPEN SDK runs
+`Unity.exe -force-d3d9 -projectPath <sdk> -reconGameFolder <game>` (the game's shaders are D3D9; the SDK's
+ReconSdkLaunchArgs sets its game folder from the argument); install / update refuse while Unity has the project open.
+CLI: `sdk-install`, `sdk-update`.
+
+Publishing an SDK release (from the SDK folder itself, so the .meta GUIDs stay):
+
+```powershell
+python -I Tools\patch\make_patch.py full <SDK copy> <out> --prefix sdk
+python -I Tools\patch\make_patch.py patch <last SDK snapshot, Build\SdkReleases\<id>> <SDK copy> <out>   # updates
+python -I Tools\patch\make_patch.py release HostSite\versions <SDK copy> --product sdk --name "SDK 0.6.1" `
+    --notes-file <notes> --full <out>\sdk_<id>.zip --full-url NA=<link> --full-url EU=<link> [--patch ... --patch-url ...]
+python -I Tools\patch\make_patch.py snapshot <SDK copy> Build\SdkReleases
+```
+
+## Update notice and red X (1.5)
+
+Tabs with something newer (game, server, launcher, a catalog mod newer than the installed one, SDK) get an orange dot,
+and the status line lists them once after the feed loads. Every control paints through a guarded `Render`: an
+exception while painting is logged once (`%TEMP%\EFTAlphaInstaller.log`, "paint failed") and the window is painted
+again, instead of WinForms' permanent white box with a red X; the window also repaints on unlock, resume and display
+changes, and unhandled UI-thread exceptions are logged instead of ending the launcher.
 
 ## Publishing (per release)
 

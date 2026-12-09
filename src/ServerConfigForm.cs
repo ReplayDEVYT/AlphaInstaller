@@ -80,6 +80,18 @@ namespace EftInstaller
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            try { PaintTitle(e); }
+            catch (Exception ex) { Program.PaintFailed(GetType().Name, ex); }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            try { base.OnPaintBackground(e); }
+            catch (Exception ex) { Program.PaintFailed(GetType().Name + " background", ex); }
+        }
+
+        void PaintTitle(PaintEventArgs e)
+        {
             Graphics g = e.Graphics;
             Theme.Quality(g);
             using (var b = new SolidBrush(Color.FromArgb(20, 20, 18))) g.FillRectangle(b, 0, 0, ClientSize.Width, Theme.S(TitleHeight));
@@ -99,8 +111,11 @@ namespace EftInstaller
         /// <summary>After OK: whether the installed game is the match client (the launcher keeps gameServerPath on it).</summary>
         public bool UseInstalledGame;
 
+        /// <summary>After OK: whether the bundled game server (server folder\GameServer) runs the raids.</summary>
+        public bool UseBundledServer;
+
         readonly TkInput ip = new TkInput(), port = new TkInput(), name = new TkInput();
-        readonly TkTab cInstalled = new TkTab("Installed game"), cOther = new TkTab("Other program"), cNone = new TkTab("None");
+        readonly TkTab cBundled = new TkTab("Bundled server"), cInstalled = new TkTab("Installed game"), cOther = new TkTab("Other program"), cNone = new TkTab("None");
         readonly TkLabel clientHint = new TkLabel("", 14) { Color = Theme.TextDim, Wrap = true };
         readonly TkInput clientPath = new TkInput(), clientArgs = new TkInput();
         readonly TkButton clientBrowse = new TkButton("Browse");
@@ -118,11 +133,11 @@ namespace EftInstaller
         List<string> lanIps = new List<string>(), vpnIps = new List<string>();
         string publicIp; // null = still looking it up, "" = not found
 
-        int client; // 0 installed game, 1 other program, 2 none
+        int client; // 0 installed game, 1 other program, 2 none, 3 bundled game server
         string mode;
         string otherPath = "";
 
-        public ServerConfigForm(string serverFolder, string gameFolder, bool useInstalledGame) : base("Server config", W, H)
+        public ServerConfigForm(string serverFolder, string gameFolder, bool useInstalledGame, bool useBundled) : base("Server config", W, H)
         {
             serverDir = serverFolder;
             gameDir = gameFolder;
@@ -141,12 +156,13 @@ namespace EftInstaller
 
             Section("Match client (runs the raids)", 156);
             int x = 24;
-            foreach (TkTab t in new[] { cInstalled, cOther, cNone })
+            foreach (TkTab t in new[] { cBundled, cInstalled, cOther, cNone })
             {
                 Controls.Add(t);
-                Place(t, x, 186, 200, 32);
-                x += 208;
+                Place(t, x, 186, 170, 32);
+                x += 178;
             }
+            cBundled.Click += (s, e) => SetClient(3);
             cInstalled.Click += (s, e) => SetClient(0);
             cOther.Click += (s, e) => SetClient(1);
             cNone.Click += (s, e) => SetClient(2);
@@ -207,7 +223,8 @@ namespace EftInstaller
 
             string installed = InstalledGameExe;
             bool pathIsGame = installed != null && SamePath(config.GameServerPath, installed);
-            if (useInstalledGame && installed != null) client = 0;
+            if (useBundled && Ops.HasBundledServer(serverDir) && string.IsNullOrEmpty(config.GameServerPath)) client = 3;
+            else if (useInstalledGame && installed != null) client = 0;
             else if (!string.IsNullOrEmpty(config.GameServerPath) && !pathIsGame) client = 1;
             else if (pathIsGame) client = 0;
             else client = 2;
@@ -400,8 +417,12 @@ namespace EftInstaller
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using (var pen = new Pen(Theme.Line))
-                e.Graphics.DrawLine(pen, Theme.S(RX - 22), Theme.S(TitleHeight + 14), Theme.S(RX - 22), Theme.S(H - 16));
+            try
+            {
+                using (var pen = new Pen(Theme.Line))
+                    e.Graphics.DrawLine(pen, Theme.S(RX - 22), Theme.S(TitleHeight + 14), Theme.S(RX - 22), Theme.S(H - 16));
+            }
+            catch (Exception ex) { Program.PaintFailed(GetType().Name, ex); }
         }
 
         void Add(TkInput input, int x, int y, int w)
@@ -432,9 +453,17 @@ namespace EftInstaller
             cInstalled.Selected = index == 0;
             cOther.Selected = index == 1;
             cNone.Selected = index == 2;
-            foreach (TkTab t in new[] { cInstalled, cOther, cNone }) t.Invalidate();
+            cBundled.Selected = index == 3;
+            foreach (TkTab t in new[] { cBundled, cInstalled, cOther, cNone }) t.Invalidate();
             string installed = InstalledGameExe;
-            if (index == 0)
+            if (index == 3)
+            {
+                bool has = Ops.HasBundledServer(serverDir);
+                clientPath.Text = has ? Ops.BundledServerExe(serverDir) : "";
+                clientHint.Set(has ? "The game server shipped with this server (its GameServer folder) runs each raid without a window. It updates with the server."
+                    : "This server has no GameServer folder (older package): update the server, or pick another option.", has ? Theme.TextDim : Theme.Bad);
+            }
+            else if (index == 0)
             {
                 clientPath.Text = installed ?? "";
                 clientHint.Set(installed != null ? "The game installed on the GAME tab runs each raid without a window. It follows that folder."
@@ -500,9 +529,10 @@ namespace EftInstaller
             config.PortStart = Int(portStart);
             config.PortEnd = Int(portEnd);
             config.GameServerArgs = clientArgs.Text.Trim();
-            config.GameServerPath = client == 0 ? (InstalledGameExe ?? "") : client == 1 ? otherPath : "";
+            config.GameServerPath = client == 0 ? (InstalledGameExe ?? "") : client == 1 ? otherPath : ""; // 3: "" = bundled
             List<string> list = config.Check();
             if (client == 1 && string.IsNullOrEmpty(otherPath)) list.Insert(0, "Match client: pick the program, or choose None.");
+            if (client == 3 && !Ops.HasBundledServer(serverDir)) list.Insert(0, "Match client: this server has no GameServer folder; update the server, or pick another option.");
             if (client == 0 && InstalledGameExe == null) list.Insert(0, "Match client: no game is installed on the GAME tab.");
             if (list.Count > 0)
             {
@@ -519,7 +549,8 @@ namespace EftInstaller
                 return;
             }
             UseInstalledGame = client == 0;
-            Program.Log("server config saved: " + config.Ip + ":" + config.Port + ", mode " + config.MatchMode + ", raids " + config.PortStart + "-" + config.PortEnd + ", client " + (config.GameServerPath == "" ? "none" : config.GameServerPath));
+            UseBundledServer = client == 3;
+            Program.Log("server config saved: " + config.Ip + ":" + config.Port + ", mode " + config.MatchMode + ", raids " + config.PortStart + "-" + config.PortEnd + ", client " + (client == 3 ? "bundled" : config.GameServerPath == "" ? "none" : config.GameServerPath));
             DialogResult = DialogResult.OK;
             Close();
         }

@@ -18,6 +18,26 @@ namespace EftInstaller
             BackColor = Color.Transparent;
         }
 
+        /// <summary>1.5 (user: "The launcher tends to crash after sitting for a bit. Every UI element is replaced with a
+        /// white square containing a red X"): WinForms puts a control that threw once while painting into a permanent
+        /// red-X state (and reports the error). Drawing can fail for a moment while Windows is locked, asleep or changes
+        /// the display; it is caught here, logged once, and the window paints again a second later (Program.PaintFailed).
+        /// Subclasses draw in Render.</summary>
+        protected sealed override void OnPaint(PaintEventArgs e)
+        {
+            try { Render(e); }
+            catch (Exception ex) { Program.PaintFailed(GetType().Name, ex); }
+        }
+
+        protected virtual void Render(PaintEventArgs e) { }
+
+        /// <summary>Transparent controls draw their parent's background here (the parent's OnPaint): guarded the same way.</summary>
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            try { base.OnPaintBackground(e); }
+            catch (Exception ex) { Program.PaintFailed(GetType().Name + " background", ex); }
+        }
+
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = pressed = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
@@ -39,7 +59,7 @@ namespace EftInstaller
             Cursor = Cursors.Hand;
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -69,13 +89,16 @@ namespace EftInstaller
     {
         public bool Selected;
 
+        /// <summary>1.5: something new on this tab (an update): a dot in the corner, like the game's notification marks.</summary>
+        public bool Badge;
+
         public TkTab(string text)
         {
             Text = text;
             Cursor = Cursors.Hand;
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -87,6 +110,13 @@ namespace EftInstaller
                 Theme.Frame(g, r, Theme.Line);
             }
             Theme.DrawText(g, Text.ToUpperInvariant(), Theme.Font(17, true), Selected ? Theme.TextDark : (hover ? Color.White : Theme.Text), r, StringAlignment.Center);
+            if (Badge)
+            {
+                int d = Theme.S(10), m = Theme.S(6);
+                var dot = new Rectangle(Width - d - m, m, d, d);
+                using (var b = new SolidBrush(Theme.Notify)) g.FillEllipse(b, dot);
+                using (var pen = new Pen(Color.FromArgb(160, 0, 0, 0))) g.DrawEllipse(pen, dot);
+            }
         }
     }
 
@@ -114,7 +144,7 @@ namespace EftInstaller
             base.OnClick(e);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -154,7 +184,7 @@ namespace EftInstaller
             base.OnLayout(e);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -178,7 +208,7 @@ namespace EftInstaller
             Invalidate();
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -204,12 +234,14 @@ namespace EftInstaller
                 // text dark over the fill, light over the empty part
                 Font font = Theme.Font(14, true);
                 int split = fraction > 0 ? inner.X + (int)(inner.Width * fraction) : 0;
-                Region clip = g.Clip;
-                g.SetClip(new Rectangle(0, 0, split, Height));
-                Theme.DrawText(g, caption, font, Theme.TextDark, r, StringAlignment.Center);
-                g.SetClip(new Rectangle(split, 0, Width - split, Height));
-                Theme.DrawText(g, caption, font, Theme.Text, r, StringAlignment.Center);
-                g.Clip = clip;
+                using (Region clip = g.Clip) // 1.5: disposed (a GDI+ region per paint)
+                {
+                    g.SetClip(new Rectangle(0, 0, split, Height));
+                    Theme.DrawText(g, caption, font, Theme.TextDark, r, StringAlignment.Center);
+                    g.SetClip(new Rectangle(split, 0, Width - split, Height));
+                    Theme.DrawText(g, caption, font, Theme.Text, r, StringAlignment.Center);
+                    g.Clip = clip;
+                }
             }
         }
     }
@@ -237,7 +269,7 @@ namespace EftInstaller
             Invalidate();
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Theme.Quality(e.Graphics);
             Theme.DrawText(e.Graphics, Text, Theme.Font(FontSize, Bold), Color, ClientRectangle, Align, Wrap ? StringAlignment.Near : StringAlignment.Center, Wrap);
@@ -267,10 +299,22 @@ namespace EftInstaller
 
         public void SetBlocks(List<TkBlock> list, string emptyText)
         {
-            blocks = list ?? new List<TkBlock>();
-            empty = emptyText ?? "";
+            list = list ?? new List<TkBlock>();
+            emptyText = emptyText ?? "";
+            // 1.5: the window sets the notes again every 2 s; the same text keeps its scroll position and is not redrawn
+            if (emptyText == empty && Same(list, blocks)) return;
+            blocks = list;
+            empty = emptyText;
             scroll = 0;
             Invalidate();
+        }
+
+        static bool Same(List<TkBlock> a, List<TkBlock> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (a[i].Title != b[i].Title || a[i].Date != b[i].Date || a[i].Body != b[i].Body || a[i].Url != b[i].Url) return false;
+            return true;
         }
 
         int Pad { get { return Theme.S(16); } }
@@ -336,7 +380,7 @@ namespace EftInstaller
             base.OnMouseUp(e);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void Render(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Theme.Quality(g);
@@ -389,6 +433,192 @@ namespace EftInstaller
                 y += Theme.S(22);
             }
             contentHeight = y + scroll - Theme.S(10);
+            g.ResetClip();
+            Rectangle thumb = Thumb();
+            if (!thumb.IsEmpty)
+            {
+                Theme.Sliced(g, Theme.Img("slider_background"), new Rectangle(thumb.X, Theme.S(4), BarWidth, Height - Theme.S(8)), 0, 43, 0, 42, null, 0.8f);
+                using (var b = new SolidBrush(dragging ? Color.White : Theme.LineLight)) g.FillRectangle(b, Rectangle.Inflate(thumb, -Theme.S(3), 0));
+            }
+        }
+    }
+}
+
+namespace EftInstaller
+{
+    /// <summary>1.5: one row of a TkList.</summary>
+    sealed class TkRow
+    {
+        public string Key, Title, Detail, Right;
+        public Color RightColor = Theme.TextDim;
+        public bool HasCheck, Checked, Dim;
+    }
+
+    /// <summary>1.5 (MODS tab): a scrolling list of rows (title, detail line, a note on the right), one selected, an
+    /// optional checkbox per row (CheckClicked), the game's scroll bar like TkFeed.</summary>
+    sealed class TkList : TkControl
+    {
+        List<TkRow> rows = new List<TkRow>();
+        string empty = "";
+        int scroll, selected = -1;
+        bool dragging;
+        int dragStart, dragScroll;
+        public event Action<int> CheckClicked = delegate { };
+        public event EventHandler SelectedChanged = delegate { };
+
+        public TkList()
+        {
+            SetStyle(ControlStyles.Selectable, true);
+        }
+
+        public int Selected { get { return selected; } }
+
+        public TkRow SelectedRow { get { return selected >= 0 && selected < rows.Count ? rows[selected] : null; } }
+
+        /// <summary>New rows; the selection follows its row's Key, the scroll position stays. The same rows again: nothing.</summary>
+        public void SetRows(List<TkRow> list, string emptyText)
+        {
+            list = list ?? new List<TkRow>();
+            emptyText = emptyText ?? "";
+            if (emptyText == empty && Same(list, rows)) return;
+            string key = SelectedRow != null ? SelectedRow.Key : null;
+            rows = list;
+            empty = emptyText;
+            int index = key != null ? rows.FindIndex(r => r.Key == key) : -1;
+            bool changed = index != selected || key == null;
+            selected = index;
+            ScrollTo(scroll);
+            Invalidate();
+            if (changed) SelectedChanged(this, EventArgs.Empty);
+        }
+
+        static bool Same(List<TkRow> a, List<TkRow> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (a[i].Key != b[i].Key || a[i].Title != b[i].Title || a[i].Detail != b[i].Detail || a[i].Right != b[i].Right || a[i].RightColor != b[i].RightColor
+                    || a[i].HasCheck != b[i].HasCheck || a[i].Checked != b[i].Checked || a[i].Dim != b[i].Dim) return false;
+            return true;
+        }
+
+        int RowHeight { get { return Theme.S(48); } }
+        int BarWidth { get { return Theme.S(11); } }
+        int ContentHeight { get { return rows.Count * RowHeight; } }
+
+        void ScrollTo(int value)
+        {
+            int max = Math.Max(0, ContentHeight - Height);
+            int v = Math.Max(0, Math.Min(max, value));
+            if (v != scroll) { scroll = v; Invalidate(); }
+        }
+
+        Rectangle Thumb()
+        {
+            int content = ContentHeight;
+            if (content <= Height) return Rectangle.Empty;
+            int track = Height - Theme.S(8);
+            int h = Math.Max(Theme.S(30), track * Height / content);
+            int y = Theme.S(4) + (track - h) * scroll / Math.Max(1, content - Height);
+            return new Rectangle(Width - BarWidth - Theme.S(4), y, BarWidth, h);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            ScrollTo(scroll - e.Delta / 120 * RowHeight);
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            Rectangle thumb = Thumb();
+            if (!thumb.IsEmpty && e.X >= thumb.X - 4)
+            {
+                if (thumb.Contains(e.Location)) { dragging = true; dragStart = e.Y; dragScroll = scroll; }
+                else ScrollTo(scroll + (e.Y < thumb.Y ? -Height : Height) * 9 / 10);
+                return;
+            }
+            int index = (e.Y + scroll) / RowHeight;
+            if (e.Button == MouseButtons.Left && index >= 0 && index < rows.Count)
+            {
+                if (rows[index].HasCheck && e.X < Theme.S(44))
+                {
+                    CheckClicked(index);
+                }
+                if (index != selected)
+                {
+                    selected = index;
+                    Invalidate();
+                    SelectedChanged(this, EventArgs.Empty);
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (dragging)
+            {
+                int track = Height - Theme.S(8) - Thumb().Height;
+                if (track > 0) ScrollTo(dragScroll + (e.Y - dragStart) * (ContentHeight - Height) / track);
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            dragging = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void Render(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Theme.Quality(g);
+            var r = new Rectangle(0, 0, Width, Height);
+            using (var b = new SolidBrush(Theme.Panel)) g.FillRectangle(b, r);
+            Theme.Frame(g, r, Theme.Line);
+            int pad = Theme.S(14);
+            if (rows.Count == 0)
+            {
+                Theme.DrawText(g, empty, Theme.Font(15), Theme.TextDim, new RectangleF(pad, pad, Width - 2 * pad, Height - 2 * pad), StringAlignment.Near, StringAlignment.Near, true);
+                return;
+            }
+            int right = Width - BarWidth - Theme.S(10);
+            g.SetClip(Rectangle.Inflate(r, -1, -1));
+            for (int i = scroll / RowHeight; i < rows.Count; i++)
+            {
+                int y = i * RowHeight - scroll;
+                if (y > Height) break;
+                TkRow row = rows[i];
+                var rr = new Rectangle(1, y, Width - 2, RowHeight);
+                if (i == selected)
+                {
+                    using (var b = new SolidBrush(Color.FromArgb(34, 34, 31))) g.FillRectangle(b, rr);
+                    using (var b = new SolidBrush(Theme.Text)) g.FillRectangle(b, 1, y, Theme.S(3), RowHeight);
+                }
+                using (var pen = new Pen(Color.FromArgb(28, 28, 26))) g.DrawLine(pen, pad, y + RowHeight - 1, right, y + RowHeight - 1);
+                int x = pad;
+                if (row.HasCheck)
+                {
+                    int box = Theme.S(20);
+                    var cb = new Rectangle(x, y + (RowHeight - box) / 2, box, box);
+                    Theme.Draw(g, Theme.Img("checkbox_empty"), cb, Theme.Text);
+                    if (row.Checked)
+                    {
+                        Image check = Theme.Img("checkbox_checked");
+                        int w = Theme.S(check.Width), h = Theme.S(check.Height);
+                        Theme.Draw(g, check, new Rectangle(cb.X + (box - w) / 2, cb.Y + (box - h) / 2, w, h), Theme.Text);
+                    }
+                    x += box + Theme.S(12);
+                }
+                int rightWidth = string.IsNullOrEmpty(row.Right) ? 0 : Theme.S(130);
+                Color title = row.Dim ? Theme.TextDim : (i == selected ? Color.White : Theme.Text);
+                Theme.DrawText(g, row.Title, Theme.Font(16, true), title, new RectangleF(x, y + Theme.S(5), right - x - rightWidth, Theme.S(22)));
+                Theme.DrawText(g, row.Detail, Theme.Font(13), Theme.TextDim, new RectangleF(x, y + Theme.S(26), right - x - rightWidth, Theme.S(18)));
+                if (rightWidth > 0)
+                    Theme.DrawText(g, row.Right, Theme.Font(13, true), row.RightColor, new RectangleF(right - rightWidth, y, rightWidth, RowHeight), StringAlignment.Far);
+            }
             g.ResetClip();
             Rectangle thumb = Thumb();
             if (!thumb.IsEmpty)

@@ -4,7 +4,7 @@
 # -Feed defaults to the URL in Unity\Assets\StreamingAssets\Reconstruction\update_feed.txt (the game's own feed), -News to
 # news.json next to it. Both can be overridden later without a rebuild: installer.cfg next to the exe (feed=..., news=...).
 # The UI sprites (Tools\installer\Assets) come from the project: extract_ui_sprites.py; the font: otf_to_ttf.py.
-param([string]$Feed = '', [string]$News = '', [string]$Out = 'Build\Installer', [string]$Version = '', [string]$LauncherRepo = 'mizmii/AlphaInstaller', [string]$LauncherApi = 'https://codeberg.org/api/v1')
+param([string]$Feed = '', [string]$News = '', [string]$Out = 'Build\Installer', [string]$Version = '', [string]$LauncherRepo = 'ReplayDEVYT/AlphaInstaller', [string]$LauncherApi = 'https://api.github.com', [switch]$NoLongPathAware)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 # the folder holding TarkovAlphaServer, wherever this script was moved to
@@ -59,11 +59,13 @@ Set-Content -LiteralPath $manifest -Encoding UTF8 -Value @'
     <application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application>
   </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings><dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware></windowsSettings>
+    <windowsSettings><dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings>
   </application>
   <dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>
 </assembly>
 '@
+# test builds only: without longPathAware the process acts like a PC with long paths off (Windows needs both)
+if ($NoLongPathAware) { (Get-Content -Raw $manifest).Replace('<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>', '') | Set-Content -LiteralPath $manifest -Encoding UTF8 }
 
 $sdkLine = & dotnet --list-sdks | Select-Object -Last 1
 if ($sdkLine -notmatch '^(\S+) \[(.+)\]$') { throw 'No .NET SDK found.' }

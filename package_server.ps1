@@ -3,10 +3,12 @@
 # Copies the server source to <Out>\src (the server repo's own bin/obj stay untouched), publishes ConsoleApp
 # self-contained for win-x64 (players need no .NET install), adds Ref\ as _References (the game assemblies the server
 # loads through path.txt), leaves out per-server state (profiles, logs, ServerResponses, TraderStock.json) and
-# clears matchmaking.gameServerPath (the installer points it at the installed game). Result:
+# clears matchmaking.gameServerPath. Adds the stripped game server (Tools/make_game_server.ps1, from -GameServerSource,
+# default Build/PlayerWoods) as GameServer/ next to the server exe: with gameServerPath empty the backend runs raids
+# with it (the launcher's default); -NoGameServer leaves it out. Result:
 # <Out>\server_<yyyyMMdd_HHmm>.zip with the server at the zip root. Publish it with
 #   python -I Tools\patch\make_patch.py server <site> <zip> --name <name> [--server-url NA=<link> --server-url EU=<link>]
-param([string]$Out = 'Build\ServerPackage', [switch]$Open)
+param([string]$Out = 'Build\ServerPackage', [switch]$Open, [string]$GameServerSource = 'Build\PlayerWoods', [switch]$NoGameServer)
 $ErrorActionPreference = 'Stop'
 # the folder holding TarkovAlphaServer, wherever this script was moved to
 $root = $PSScriptRoot
@@ -41,7 +43,13 @@ foreach ($name in 'profiles', 'logs', 'ServerResponses', 'TraderStock.json', 'RE
     $p = Join-Path $stage $name
     if (Test-Path $p) { Remove-Item -Recurse -Force $p }
 }
-# gameServerPath of this machine means nothing on a player's; the installer sets it
+if (-not $NoGameServer) {
+    if (-not [IO.Path]::IsPathRooted($GameServerSource)) { $GameServerSource = Join-Path $root $GameServerSource }
+    Write-Host "Adding the stripped game server from $GameServerSource"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Tools\make_game_server.ps1') -Source $GameServerSource -Target (Join-Path $stage 'GameServer')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $stage 'GameServer\Escape from Tarkov Alpha.exe'))) { throw 'make_game_server.ps1 failed' }
+}
+# gameServerPath of this machine means nothing on a player's; empty = the bundled GameServer (the installer may set it)
 $cfg = Join-Path $stage 'Files\configs\server.json'
 if (Test-Path $cfg) {
     $text = [IO.File]::ReadAllText($cfg)

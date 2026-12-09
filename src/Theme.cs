@@ -24,6 +24,8 @@ namespace EftInstaller
         public static readonly Color Panel = Color.FromArgb(7, 7, 6);
         public static readonly Color Line = Color.FromArgb(52, 52, 48);
         public static readonly Color LineLight = Color.FromArgb(86, 85, 78);
+        /// <summary>1.5: the tabs' update dot (the game's orange notification colour).</summary>
+        public static readonly Color Notify = Color.FromArgb(232, 140, 30);
 
         public static float Scale = 1f;
 
