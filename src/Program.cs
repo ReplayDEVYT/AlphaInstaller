@@ -35,6 +35,8 @@ namespace EftInstaller
         public const string LauncherApi = BuiltLauncherApi;
         /// <summary>The site before the player's own choice (LAUNCHER tab): build, installer.cfg.</summary>
         public static string DefaultFeed = BuiltFeed, DefaultNews = BuiltNews;
+        /// <summary>1.6: the mod site's address from installer.cfg (modsite=) or --modsite; wins over the feed's.</summary>
+        public static string ModSite;
 
         /// <summary>Built-in site, then installer.cfg (feed=, news=) next to the exe, then the site picked on the
         /// LAUNCHER tab (Settings.Feed/News). --feed/--news on the command line come after this.</summary>
@@ -49,6 +51,7 @@ namespace EftInstaller
                         string l = line.Trim();
                         if (l.StartsWith("feed=", StringComparison.OrdinalIgnoreCase)) Feed = l.Substring(5).Trim();
                         if (l.StartsWith("news=", StringComparison.OrdinalIgnoreCase)) News = l.Substring(5).Trim();
+                        if (l.StartsWith("modsite=", StringComparison.OrdinalIgnoreCase)) ModSite = l.Substring(8).Trim();
                     }
             }
             catch (Exception) { }
@@ -73,6 +76,24 @@ namespace EftInstaller
             {
                 return rel;
             }
+        }
+
+        /// <summary>1.6: the public mod site, used when neither installer.cfg, the feed nor the catalog names one.</summary>
+        public const string DefaultModSite = "https://alpha-restoration-project.org";
+
+        /// <summary>1.6: the mod site (its API): installer.cfg / --modsite, else the feed's "modSite", else the site the catalog's
+        /// mod pages are on ("page": https://site/mods/slug), else DefaultModSite. Null when not https (http only for this PC).</summary>
+        public static string ModSiteFor(Feed feed, ModCatalog catalog)
+        {
+            string site = !string.IsNullOrEmpty(ModSite) ? ModSite : feed != null ? feed.ModSite : null;
+            if (string.IsNullOrEmpty(site) && catalog != null)
+                foreach (CatalogMod m in catalog.Mods)
+                {
+                    int at = (m.Page ?? "").IndexOf("/mods/", StringComparison.Ordinal);
+                    if (at > 0) { site = m.Page.Substring(0, at); break; }
+                }
+            if (string.IsNullOrEmpty(site)) site = DefaultModSite;
+            return ModApi.CheckBase(site);
         }
 
         /// <summary>The news URL: set explicitly (build, installer.cfg, --news), else the feed's "news" field resolved
@@ -217,6 +238,16 @@ namespace EftInstaller
 
     static class Program
     {
+        /// <summary>1.6: opens a web page in the browser. Only http(s) addresses: links come from the mod site's data, and
+        /// Process.Start would also run programs and open files.</summary>
+        public static void OpenUrl(string url)
+        {
+            Uri u;
+            if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out u) || (u.Scheme != Uri.UriSchemeHttps && u.Scheme != Uri.UriSchemeHttp)) return;
+            try { System.Diagnostics.Process.Start(u.AbsoluteUri); }
+            catch (Exception ex) { Log("could not open " + u.AbsoluteUri + ": " + ex.Message); }
+        }
+
         static readonly object logLock = new object();
         static string logPath = Path.Combine(Path.GetTempPath(), "EFTAlphaInstaller.log");
         static bool console;
@@ -279,6 +310,7 @@ namespace EftInstaller
             if (Arg(args, "--feed") != null) Config.Feed = Arg(args, "--feed");
             if (Arg(args, "--news") != null) Config.News = Arg(args, "--news");
             if (Arg(args, "--log") != null) logPath = Arg(args, "--log");
+            if (Arg(args, "--modsite") != null) Config.ModSite = Arg(args, "--modsite");
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) Theme.Scale = Math.Max(1f, g.DpiX / 96f);
             Theme.LoadFonts();
 
@@ -334,6 +366,15 @@ namespace EftInstaller
                 form.SelectTab(settings.Tab);
                 if (Array.IndexOf(args, "--demo-progress") >= 0) form.DemoProgress();
                 Application.DoEvents();
+                // 1.6: a mod page (--mod <slug> [--mod-tab overview|versions|comments|bugs]): pictures and comments load first
+                if (Arg(args, "--mod") != null)
+                {
+                    DateTime ready = DateTime.Now.AddSeconds(2);
+                    while (DateTime.Now < ready) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                    form.TestShowMod(Arg(args, "--mod"), Arg(args, "--mod-tab"));
+                    DateTime until = DateTime.Now.AddSeconds(5);
+                    while (DateTime.Now < until) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                }
                 if (Array.IndexOf(args, "--server-config") >= 0)
                 {
                     using (var dialog = new ServerConfigForm(settings.ServerDir, settings.GameDir, settings.UseGame, settings.UseBundled))

@@ -78,8 +78,12 @@ foreach ($o in '-nologo', '-nostdlib+', '-target:winexe', '-langversion:7.3', '-
 $lines.Add("-out:`"$exe`"")
 $lines.Add("-win32icon:`"$icon`"")
 $lines.Add("-win32manifest:`"$manifest`"")
-foreach ($r in 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Web.Extensions') {
+foreach ($r in 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Web.Extensions', 'System.Security', 'System.Xaml') {
     $lines.Add("-r:`"$(Join-Path $fw "$r.dll")`"")
+}
+# 1.6: mod pictures (WebP too) are decoded by Windows' imaging codecs through WPF
+foreach ($r in 'PresentationCore', 'WindowsBase') {
+    $lines.Add("-r:`"$(Join-Path $fw "WPF\$r.dll")`"")
 }
 $assets = Join-Path $here 'Assets'
 foreach ($f in Get-ChildItem $assets -File | Where-Object { $_.Extension -in '.png', '.ttf' }) {

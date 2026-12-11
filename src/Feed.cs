@@ -131,6 +131,8 @@ namespace EftInstaller
         public Feed Sdk;
         /// <summary>1.5: "mods": the mod catalog (mods.json), absolute or relative to updates.json.</summary>
         public string Mods;
+        /// <summary>1.6: "modSite": the mod site's address (its launcher API: pages, comments, votes, sign-in).</summary>
+        public string ModSite;
 
         public Release LatestRelease { get { return Release(Latest); } }
 
@@ -214,6 +216,7 @@ namespace EftInstaller
             var sdk = Obj(root, "sdk");
             if (sdk != null && Str(sdk, "latest") != null) feed.Sdk = Parse(sdk, feed.Mirrors);
             feed.Mods = Str(root, "mods");
+            feed.ModSite = Str(root, "modSite");
             return feed;
         }
 

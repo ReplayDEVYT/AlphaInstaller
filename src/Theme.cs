@@ -100,6 +100,18 @@ namespace EftInstaller
             return f;
         }
 
+        /// <summary>1.6: text people wrote (mod descriptions, comments): Segoe UI, which has every script; Bender only has Latin
+        /// and Cyrillic letters.</summary>
+        public static Font Sans(float pixels, bool bold = false)
+        {
+            string key = "sans" + pixels + (bold ? "b" : "");
+            Font f;
+            if (fontCache.TryGetValue(key, out f)) return f;
+            f = new Font("Segoe UI", SF(pixels), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            fontCache[key] = f;
+            return f;
+        }
+
         public static void Quality(Graphics g)
         {
             g.SmoothingMode = SmoothingMode.HighQuality;

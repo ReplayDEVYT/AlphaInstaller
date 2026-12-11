@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 namespace EftInstaller
 {
-    sealed class MainForm : Form
+    sealed class MainForm : Form, IModHost
     {
         const int W = 1000, H = 640;
 
@@ -40,9 +40,7 @@ namespace EftInstaller
         ModCatalog catalog;
         readonly TkLabel mFolder = new TkLabel("", 13) { Color = Theme.TextDim };
         readonly TkList modList = new TkList(), catalogList = new TkList();
-        readonly TkFeed catalogNotes = new TkFeed();
-        readonly TkButton mInstallZip = new TkButton("Install .zip"), mRemove = new TkButton("Remove"), mOpen = new TkButton("Open folder"),
-            mRefresh = new TkButton("Refresh"), mInstall = new TkButton("Install mod", true);
+        readonly TkButton mInstallZip = new TkButton("Install .zip"), mRemove = new TkButton("Remove"), mOpen = new TkButton("Open folder");
 
         // 1.5: SDK tab (the Recon Modding SDK, its updates, Unity 5.3.6p6)
         readonly TkInput sdkDir = new TkInput();
@@ -127,8 +125,6 @@ namespace EftInstaller
             }
             Controls.Add(minimize);
             Controls.Add(close);
-            Place(minimize, W - 76, 0, 38, 32);
-            Place(close, W - 38, 0, 38, 32);
             minimize.Click += (s, e) => WindowState = FormWindowState.Minimized;
             close.Click += (s, e) => Close();
 
@@ -136,10 +132,6 @@ namespace EftInstaller
             Controls.Add(detail);
             Controls.Add(bar);
             Controls.Add(cancel);
-            Place(status, 24, 566, 640, 22);
-            Place(detail, 560, 566, 416, 22);
-            Place(bar, 24, 594, 952, 26);
-            Place(cancel, 866, 592, 110, 30);
             cancel.Visible = false;
             cancel.Click += (s, e) => { if (job != null && job.Cancellable) { job.Cancel = true; job.Status("Cancelling..."); } };
 
@@ -150,6 +142,7 @@ namespace EftInstaller
             BuildMods();
             BuildSdk();
             ShowTab(settings.Tab);
+            ApplyLayout();
 
             timer.Tick += (s, e) => Tick();
             timer.Start();
@@ -212,6 +205,8 @@ namespace EftInstaller
                 pages[i].Visible = i == index;
                 tabs[i].Invalidate();
             }
+            // 1.6: the MODS tab makes the window bigger
+            ApplyLayout();
         }
 
         void BuildNews()
@@ -548,33 +543,128 @@ namespace EftInstaller
             }
         }
 
-        // ------------------------------------------------------------------ MODS tab (1.5)
+        // ------------------------------------------------------------------ MODS tab (1.5; 1.6: the mod site)
+
+        // 1.6 (user: "auto resize it if the tab is open"): while the MODS tab is shown the window is this big (smaller
+        // screens: what fits), the other tabs keep the 1000 x 640 window.
+        int BigW = 1280, BigH = 860;
+        int curW, curH;
 
         List<ServerMod> serverMods = new List<ServerMod>();
+        ModApi modApi;
+        ModView modView;
+        bool modsServerView;
+        List<SiteMod> browse = new List<SiteMod>();
+        int browsePage, browsePages, browseTotal, browseSeq, searchTick = -1;
+        bool browseLoading, apiProblemShown;
+        string browseError;
+        static readonly string[] SortKeys = { "updated", "top", "downloads", "new", "name" };
+        static readonly string[] SortNames = { "Updated", "Most voted", "Downloads", "Newest", "Name" };
+        int sortIndex;
 
         string ModsDir { get { return Mods.Folder(settings.ServerDir); } }
 
         bool ServerInstalled { get { return Ops.ServerVersion(settings.ServerDir) != null; } }
 
+        // IModHost (the mod page)
+        public ModApi Api { get { return modApi; } }
+        public bool Busy { get { return job != null; } }
+        public bool ServerReady { get { return ServerInstalled; } }
+
+        public ServerMod Installed(string guid)
+        {
+            return guid == null ? null : serverMods.FirstOrDefault(m => string.Equals(m.Guid, guid, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public void Report(string text, Color color)
+        {
+            if (job == null) Result(text, color);
+        }
+
+        /// <summary>Places the window's parts for the small (1000 x 640) or the big (MODS tab) size; the window keeps its centre.</summary>
+        void ApplyLayout()
+        {
+            bool big = settings.Tab == 4;
+            int w = big ? BigW : W, h = big ? BigH : H;
+            if (w == curW && h == curH) return;
+            bool shown = Visible && curW > 0 && Left > -10000;
+            Point centre = new Point(Left + Width / 2, Top + Height / 2);
+            curW = w;
+            curH = h;
+            SuspendLayout();
+            ClientSize = new Size(Theme.S(w), Theme.S(h));
+            Place(minimize, w - 76, 0, 38, 32);
+            Place(close, w - 38, 0, 38, 32);
+            foreach (Panel p in pages) Place(p, 0, 206, W, 352);
+            Place(pageMods, 0, 206, BigW, BigH - 206 - 88);
+            Place(status, 24, h - 74, w - 360, 22);
+            Place(detail, w - 440, h - 74, 416, 22);
+            Place(bar, 24, h - 46, job != null ? w - 170 : w - 48, 26);
+            Place(cancel, w - 134, h - 48, 110, 30);
+            ResumeLayout();
+            if (shown)
+            {
+                Rectangle area = Screen.FromPoint(centre).WorkingArea;
+                int x = Math.Max(area.Left, Math.Min(area.Right - Width, centre.X - Width / 2));
+                int y = Math.Max(area.Top, Math.Min(area.Bottom - Height, centre.Y - Height / 2));
+                Location = new Point(x, y);
+            }
+            Invalidate(true);
+        }
+
+        readonly TkTab mBrowse = new TkTab("Browse"), mServer = new TkTab("On server");
+        readonly TkInput mSearch = new TkInput();
+        readonly TkButton mSort = new TkButton("Sort: Updated"), mAccount = new TkButton("Sign in");
+
         void BuildMods()
         {
+            // the big size, as far as the screen allows
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            BigW = Math.Max(W, Math.Min(BigW, (int)(area.Width / Theme.Scale) - 16));
+            BigH = Math.Max(H, Math.Min(BigH, (int)(area.Height / Theme.Scale) - 16));
+            int ph = BigH - 206 - 88;
             Panel p = pageMods;
-            Caption(p, "Server mods", 24, 8, 200);
-            p.Controls.Add(mFolder);
-            Place(mFolder, 130, 6, 390, 20);
-            p.Controls.Add(modList);
-            Place(modList, 24, 30, 496, 254);
-            Caption(p, "Mod catalog", 544, 8, 300);
+
+            p.Controls.Add(mBrowse);
+            p.Controls.Add(mServer);
+            Place(mBrowse, 24, 8, 206, 34);
+            Place(mServer, 238, 8, 206, 34);
+            mBrowse.Click += (s, e) => { modsServerView = false; RefreshMods(job != null); };
+            mServer.Click += (s, e) => { modsServerView = true; RefreshMods(job != null); };
+
+            // browse (the mod site)
+            p.Controls.Add(mSearch);
+            p.Controls.Add(mSort);
             p.Controls.Add(catalogList);
-            Place(catalogList, 544, 30, 432, 150);
-            p.Controls.Add(catalogNotes);
-            Place(catalogNotes, 544, 188, 432, 96);
-            foreach (TkButton b in new[] { mInstallZip, mRemove, mOpen, mRefresh, mInstall }) p.Controls.Add(b);
-            Place(mInstallZip, 24, 298, 150, 44);
-            Place(mRemove, 184, 298, 150, 44);
-            Place(mOpen, 344, 298, 176, 44);
-            Place(mRefresh, 544, 298, 150, 44);
-            Place(mInstall, 704, 298, 272, 44);
+            p.Controls.Add(mAccount);
+            Place(mSearch, 24, 52, 270, 38);
+            Place(mSort, 302, 52, 142, 38);
+            Place(catalogList, 24, 98, 420, ph - 98 - 56);
+            Place(mAccount, 24, ph - 48, 420, 44);
+            mSearch.Box.TextChanged += (s, e) => searchTick = refreshTick;
+            mSearch.Box.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; searchTick = -1; LoadBrowse(false); } };
+            mSort.Click += (s, e) =>
+            {
+                sortIndex = (sortIndex + 1) % SortKeys.Length;
+                mSort.Text = "Sort: " + SortNames[sortIndex];
+                LoadBrowse(false);
+            };
+            mAccount.Click += (s, e) => AccountClicked();
+            catalogList.SelectedChanged += (s, e) => BrowseSelected();
+
+            // the server's mods
+            p.Controls.Add(mFolder);
+            p.Controls.Add(modList);
+            Place(mFolder, 24, 52, 420, 20);
+            Place(modList, 24, 76, 420, ph - 76 - 56);
+            foreach (TkButton b in new[] { mInstallZip, mRemove, mOpen }) p.Controls.Add(b);
+            Place(mInstallZip, 24, ph - 48, 136, 44);
+            Place(mRemove, 166, ph - 48, 120, 44);
+            Place(mOpen, 292, ph - 48, 152, 44);
+
+            modView = new ModView(this, BigW - 460 - 24, ph - 8);
+            p.Controls.Add(modView);
+            Place(modView, 460, 8, BigW - 460 - 24, ph - 8);
 
             modList.CheckClicked += index =>
             {
@@ -591,8 +681,7 @@ namespace EftInstaller
                 }
                 RefreshState();
             };
-            modList.SelectedChanged += (s, e) => RefreshMods(job != null);
-            catalogList.SelectedChanged += (s, e) => RefreshMods(job != null);
+            modList.SelectedChanged += (s, e) => ServerModSelected();
             mInstallZip.Click += (s, e) =>
             {
                 using (var dialog = new OpenFileDialog { Title = "Mod to install on the server", Filter = "Mod (*.zip)|*.zip", CheckFileExists = true })
@@ -626,15 +715,13 @@ namespace EftInstaller
                 try { Directory.CreateDirectory(ModsDir); } catch (Exception) { }
                 OpenFolder(ModsDir);
             };
-            mRefresh.Click += (s, e) => ReloadCatalog();
-            mInstall.Click += (s, e) =>
+            catalogList.SetRows(null, "Loading the mods...");
+            // pictures arrive on a background thread: the list and the page are drawn again
+            ModImages.OnLoaded(() =>
             {
-                CatalogMod mod = SelectedCatalogMod();
-                if (mod == null) return;
-                string dir = ModsDir, hint = RestartHint();
-                Run("Mod", j => Mods.InstallFromCatalog(mod, dir, j), "Installed " + mod.Name + " " + (mod.Version ?? "") + "." + hint);
-            };
-            catalogList.SetRows(null, "Loading the mod catalog...");
+                try { BeginInvoke((Action)(() => { RefreshMods(job != null); modView.Invalidate(true); })); }
+                catch (InvalidOperationException) { }
+            });
         }
 
         string RestartHint()
@@ -642,23 +729,240 @@ namespace EftInstaller
             return Ops.ServerRunning(settings.ServerDir) ? " Restart the server to load mod changes." : "";
         }
 
-        void ReloadCatalog()
+        /// <summary>After the feed and the catalog loaded: the mod site's API (feed "modSite", installer.cfg modsite=, else
+        /// the site the catalog's mod pages are on), then the first page of mods.</summary>
+        void SetupModSite()
         {
-            catalogList.SetRows(null, "Loading the mod catalog...");
-            Feed f = feed;
-            var thread = new Thread(() =>
+            string site = Config.ModSiteFor(feed, catalog);
+            if (modApi == null ? site != null : modApi.Base != site)
             {
-                ModCatalog c = ModCatalog.Load(Config.ModsFor(f));
-                try { BeginInvoke((Action)(() => CatalogLoaded(c))); }
-                catch (InvalidOperationException) { }
-            }) { IsBackground = true };
-            thread.Start();
+                modApi = site != null ? new ModApi(site) : null;
+                apiProblemShown = false;
+                if (modApi != null)
+                {
+                    ModImages.SiteHost = modApi.Host;
+                    ModApi api = modApi;
+                    api.SignedOut += () =>
+                    {
+                        try { BeginInvoke((Action)(() => { Result("The launcher was signed out of the mod site. Sign in again to vote and comment.", Theme.Notify); RefreshMods(job != null); })); }
+                        catch (InvalidOperationException) { }
+                    };
+                    if (api.SignedIn)
+                        new Thread(() =>
+                        {
+                            try { api.Me(); } catch (Exception) { }
+                            try { BeginInvoke((Action)(() => RefreshMods(job != null))); } catch (InvalidOperationException) { }
+                        }) { IsBackground = true }.Start();
+                }
+                Program.Log("mod site: " + (site ?? "none (catalog only)"));
+            }
+            LoadBrowse(false);
         }
 
-        CatalogMod SelectedCatalogMod()
+        void LoadBrowse(bool append)
+        {
+            int seq = ++browseSeq;
+            string search = mSearch.Text.Trim();
+            if (modApi == null)
+            {
+                // no API: the catalog (mods.json), searched and sorted here
+                browse = catalog == null ? new List<SiteMod>() : catalog.Mods
+                    .Where(c => search.Length == 0 || (c.Name ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (c.Guid ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0 || (c.Author ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .Select(ModApi.FromCatalogMod).ToList();
+                if (SortKeys[sortIndex] == "updated" || SortKeys[sortIndex] == "new") browse = browse.OrderByDescending(m => m.FromCatalog.Date ?? "").ToList();
+                browsePage = browsePages = 1;
+                browseTotal = browse.Count;
+                browseError = catalog != null ? catalog.Error : null;
+                browseLoading = false;
+                RefreshMods(job != null);
+                return;
+            }
+            ModApi api = modApi;
+            int page = append ? browsePage + 1 : 1;
+            string sort = SortKeys[sortIndex];
+            browseLoading = true;
+            if (!append) browseError = null;
+            RefreshMods(job != null);
+            new Thread(() =>
+            {
+                SitePage result = null;
+                Exception error = null;
+                try { result = api.List(search, sort, "all", "", page); }
+                catch (Exception ex) { error = ex; }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (seq != browseSeq) return;
+                        browseLoading = false;
+                        if (error != null)
+                        {
+                            browseError = "The mod site is not reachable: " + error.Message;
+                            if (!append && catalog != null && catalog.Mods.Count > 0)
+                            {
+                                // the list still comes from the catalog; pages, comments and votes need the site
+                                browse = catalog.Mods.Select(ModApi.FromCatalogMod).ToList();
+                                browsePage = browsePages = 1;
+                                browseTotal = browse.Count;
+                                browseError = null;
+                                if (!apiProblemShown) Result("The mod site (" + api.Host + ") did not answer: " + error.Message + " Showing the mod list only.", Theme.Notify);
+                                apiProblemShown = true;
+                            }
+                        }
+                        else
+                        {
+                            if (append) browse.AddRange(result.Mods.Where(m => !browse.Any(b => b.Slug == m.Slug)));
+                            else browse = result.Mods;
+                            browsePage = result.Page;
+                            browsePages = result.Pages;
+                            browseTotal = result.Total;
+                        }
+                        RefreshMods(job != null);
+                    }));
+                }
+                catch (InvalidOperationException) { }
+            }) { IsBackground = true }.Start();
+        }
+
+        static string RowKey(SiteMod m)
+        {
+            return m.Slug ?? ("guid:" + m.Guid);
+        }
+
+        void BrowseSelected()
         {
             TkRow row = catalogList.SelectedRow;
-            return row != null && catalog != null ? catalog.Find(row.Key) : null;
+            if (row == null) return;
+            if (row.Key == "__more")
+            {
+                if (!browseLoading) LoadBrowse(true);
+                return;
+            }
+            SiteMod m = browse.FirstOrDefault(x => RowKey(x) == row.Key);
+            if (m != null && (modView.Mod == null || RowKey(modView.Mod) != row.Key)) modView.Show(m);
+        }
+
+        /// <summary>A mod of the server picked: its page from the site when it is there, else what its mod.json says.</summary>
+        void ServerModSelected()
+        {
+            TkRow row = modList.SelectedRow;
+            if (row == null || !modsServerView) return;
+            ServerMod have = Installed(row.Key);
+            if (have == null) return;
+            if (modView.Mod != null && string.Equals(modView.Mod.Guid, have.Guid, StringComparison.OrdinalIgnoreCase)) return;
+            SiteMod known = browse.FirstOrDefault(b => string.Equals(b.Guid, have.Guid, StringComparison.OrdinalIgnoreCase));
+            if (known != null) { modView.Show(known); return; }
+            CatalogMod c = catalog != null ? catalog.Find(have.Guid) : null;
+            var local = c != null ? ModApi.FromCatalogMod(c) : new SiteMod
+            {
+                Guid = have.Guid, Name = have.Name, Author = have.Author, Side = have.Side, Version = have.Version, Detailed = true,
+                Description = (string.IsNullOrEmpty(have.Description) ? "" : have.Description + "\n\n") + "This mod is not on the mod site: it was installed from a .zip.",
+                FromCatalog = new CatalogMod { Guid = have.Guid, Name = have.Name },
+            };
+            modView.Show(local);
+            if (modApi == null) return;
+            // look it up on the site by its id
+            ModApi api = modApi;
+            string guid = have.Guid;
+            new Thread(() =>
+            {
+                SiteMod found = null;
+                try
+                {
+                    SiteMod hit = api.List(guid, "name", "all", "", 1).Mods.FirstOrDefault(m => string.Equals(m.Guid, guid, StringComparison.OrdinalIgnoreCase));
+                    if (hit != null) found = api.Mod(hit.Slug);
+                }
+                catch (Exception) { }
+                if (found == null) return;
+                try { BeginInvoke((Action)(() => { if (modView.Mod != null && string.Equals(modView.Mod.Guid, guid, StringComparison.OrdinalIgnoreCase)) modView.Show(found); })); }
+                catch (InvalidOperationException) { }
+            }) { IsBackground = true }.Start();
+        }
+
+        void AccountClicked()
+        {
+            if (modApi == null) return;
+            if (!modApi.SignedIn) { EnsureSignedIn(); return; }
+            string name = modApi.User != null ? modApi.User.Name : "";
+            if (MessageBox.Show(this, "Sign " + name + " out of the mod site in this launcher?", "Sign out", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            ModApi api = modApi;
+            new Thread(() =>
+            {
+                api.SignOut();
+                try { BeginInvoke((Action)(() => { Result("Signed out of the mod site.", Theme.Good); modView.Reload(); RefreshMods(job != null); })); }
+                catch (InvalidOperationException) { }
+            }) { IsBackground = true }.Start();
+        }
+
+        public bool EnsureSignedIn()
+        {
+            if (modApi == null)
+            {
+                Result("This update site has no mod site to sign in to.", Theme.Bad);
+                return false;
+            }
+            if (modApi.SignedIn) return true;
+            using (var dialog = new SignInDialog(modApi))
+            {
+                bool ok = dialog.ShowDialog(this) == DialogResult.OK && modApi.SignedIn;
+                if (ok)
+                {
+                    Result("Signed in to the mod site as " + modApi.User.Name + ".", Theme.Good);
+                    modView.Reload();
+                }
+                RefreshMods(job != null);
+                return ok;
+            }
+        }
+
+        /// <summary>Installs a version of a mod on the server, with the mods it needs when the user wants them.</summary>
+        public void Install(SiteMod mod, SiteVersion v)
+        {
+            if (job != null || mod == null || v == null || !ServerInstalled) return;
+            if (string.IsNullOrEmpty(v.Download)) { Result("This version has no download.", Theme.Bad); return; }
+            ServerMod have = Installed(mod.Guid);
+            if (have != null && !string.IsNullOrEmpty(have.Version) && Launcher.Compare(v.Version ?? "0", have.Version) < 0
+                && MessageBox.Show(this, "Replace " + mod.Name + " " + have.Version + " on the server with the older version " + v.Version + "?", "Older version",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (v.Scanned && v.VtMalicious > 0
+                && MessageBox.Show(this, "VirusTotal: " + v.VtSummary + ".\n\nA moderator of the mod site let this file through anyway. Install it?", "VirusTotal warning",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            var missing = v.Dependencies.Where(g => Installed(g) == null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            bool withDeps = false;
+            if (missing.Count > 0)
+            {
+                DialogResult answer = MessageBox.Show(this, mod.Name + " " + v.Version + " needs these mods, which are not on the server:\n\n" + string.Join("\n", missing)
+                    + "\n\nInstall them too (their newest versions from the mod site)?", "Required mods", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (answer == DialogResult.Cancel) return;
+                withDeps = answer == DialogResult.Yes;
+            }
+            string dir = ModsDir, hint = RestartHint();
+            ModApi api = modApi;
+            ModCatalog cat = catalog;
+            CatalogMod target = ModApi.ToCatalog(mod, v);
+            Run("Mod", j =>
+            {
+                if (withDeps) foreach (string guid in missing) InstallRequired(api, cat, guid, dir, j);
+                Mods.InstallFromCatalog(target, dir, j);
+            }, "Installed " + mod.Name + " " + v.Version + (withDeps ? " and the mods it needs" : "") + "." + hint);
+        }
+
+        static void InstallRequired(ModApi api, ModCatalog cat, string guid, string dir, Job j)
+        {
+            CatalogMod c = cat != null ? cat.Find(guid) : null;
+            if (c == null && api != null)
+            {
+                SiteMod hit = api.List(guid, "name", "all", "", 1).Mods.FirstOrDefault(m => string.Equals(m.Guid, guid, StringComparison.OrdinalIgnoreCase));
+                if (hit != null)
+                {
+                    SiteMod d = api.Mod(hit.Slug);
+                    if (d.Latest != null) c = ModApi.ToCatalog(d, d.Latest);
+                }
+            }
+            if (c == null) throw new Exception("The required mod " + guid + " is not on the mod site. Install it from a .zip first.");
+            Mods.InstallFromCatalog(c, dir, j);
         }
 
         void RefreshMods(bool busy)
@@ -684,39 +988,55 @@ namespace EftInstaller
                     RightColor = newer ? Theme.Notify : m.Error != null ? Theme.Bad : Theme.TextDim,
                 });
             }
-            modList.SetRows(rows, server ? "No mods on this server yet. Install one from the catalog or a .zip (a mod built with the SDK).\n\nThe box in front of a mod turns it on or off for everyone (Mods\\mods_state.json)." : "Install the server first (SERVER tab): mods live in its Mods folder.");
+            modList.SetRows(rows, server ? "No mods on this server yet. Install one from BROWSE or a .zip (a mod built with the SDK).\n\nThe box in front of a mod turns it on or off for everyone (Mods\\mods_state.json)." : "Install the server first (SERVER tab): mods live in its Mods folder.");
 
-            var crows = new List<TkRow>();
-            if (catalog != null)
-                foreach (CatalogMod c in catalog.Mods)
+            var brows = new List<TkRow>();
+            foreach (SiteMod m in browse)
+            {
+                ServerMod have = Installed(m.Guid);
+                bool newer = have != null && !string.IsNullOrEmpty(m.Version) && Launcher.Compare(m.Version, have.Version ?? "0") > 0;
+                brows.Add(new TkRow
                 {
-                    ServerMod have = serverMods.FirstOrDefault(m => string.Equals(m.Guid, c.Guid, StringComparison.OrdinalIgnoreCase));
-                    bool newer = have != null && !string.IsNullOrEmpty(c.Version) && Launcher.Compare(c.Version, have.Version ?? "0") > 0;
-                    crows.Add(new TkRow
-                    {
-                        Key = c.Guid, Title = c.Name, Detail = ((c.Version ?? "") + (string.IsNullOrEmpty(c.Author) ? "" : "   by " + c.Author) + (c.Size > 0 ? "   " + Ops.Size(c.Size) : "")).Trim(),
-                        Right = have == null ? "" : newer ? "UPDATE" : "INSTALLED", RightColor = newer ? Theme.Notify : Theme.Good,
-                    });
-                }
-            // (user, 2026-12-07) an empty catalog (or none on the site): "No mods available yet"
-            catalogList.SetRows(crows, catalog == null ? "Loading the mod catalog..." : catalog.Error ?? "No mods available yet.");
+                    Key = RowKey(m), Title = m.Name, ShowIcon = m.FromCatalog == null, Icon = ModImages.Get(m.Icon),
+                    Detail = ((string.IsNullOrEmpty(m.Author) ? "" : "by " + m.Author + "   ") + (m.Version ?? "")).Trim(),
+                    Right = have == null ? (m.FromCatalog == null ? "SCORE " + (m.PeriodScore != int.MinValue ? m.PeriodScore : m.Score) : "") : newer ? "UPDATE" : "INSTALLED",
+                    RightColor = have == null ? Theme.TextDim : newer ? Theme.Notify : Theme.Good,
+                });
+            }
+            if (browsePage < browsePages)
+                brows.Add(new TkRow { Key = "__more", Title = browseLoading ? "Loading..." : "More mods", Detail = browse.Count + " of " + browseTotal + " shown" });
+            string search = mSearch.Text.Trim();
+            catalogList.SetRows(brows, browseLoading && browse.Count == 0 ? "Loading the mods..." : browseError
+                ?? (modApi == null && catalog == null ? "Loading the mod catalog..." : search.Length > 0 ? "No mod matches \"" + search + "\"." : "No mods available yet."));
 
-            CatalogMod sel = SelectedCatalogMod();
-            ServerMod installedSel = sel != null ? serverMods.FirstOrDefault(m => string.Equals(m.Guid, sel.Guid, StringComparison.OrdinalIgnoreCase)) : null;
-            bool selNewer = sel != null && installedSel != null && !string.IsNullOrEmpty(sel.Version) && Launcher.Compare(sel.Version, installedSel.Version ?? "0") > 0;
-            if (sel != null)
-                catalogNotes.SetBlocks(new List<TkBlock> { new TkBlock {
-                    Title = sel.Name + (string.IsNullOrEmpty(sel.Version) ? "" : " " + sel.Version), Date = sel.Date,
-                    Body = ((sel.Description ?? "") + (string.IsNullOrEmpty(sel.Notes) ? "" : "\n\n" + sel.Notes) + "\n\nId: " + sel.Guid + (string.IsNullOrEmpty(sel.Side) ? "" : ", " + sel.Side)).Trim(),
-                    Url = sel.Page } }, "");
-            else catalogNotes.SetBlocks(null, catalog != null && catalog.Mods.Count > 0 ? "Pick a mod to see what it does." : "");
-            mInstall.Text = installedSel == null ? "Install mod" : selNewer ? "Update mod" : "Installed";
-            mInstall.Enabled = !busy && server && sel != null && (installedSel == null || selNewer);
+            mBrowse.Selected = !modsServerView;
+            mServer.Selected = modsServerView;
+            mServer.Badge = updates;
+            mBrowse.Invalidate();
+            mServer.Invalidate();
+            mSearch.Visible = mSort.Visible = catalogList.Visible = mAccount.Visible = !modsServerView;
+            mFolder.Visible = modList.Visible = mInstallZip.Visible = mRemove.Visible = mOpen.Visible = modsServerView;
+            mSort.Enabled = !browseLoading || modApi == null;
+            mAccount.Enabled = modApi != null;
+            mAccount.Text = modApi == null ? "No mod site: list only" : modApi.SignedIn ? "Signed in as " + (modApi.User != null ? modApi.User.Name : "?") + "  (sign out)" : "Sign in to vote and comment";
+            mAccount.Invalidate();
             mRemove.Enabled = !busy && modList.SelectedRow != null;
             mInstallZip.Enabled = !busy && server;
             mOpen.Enabled = server;
-            mRefresh.Enabled = !busy;
+            if (modView != null) modView.Fill();
             SetBadge(tabMods, updates);
+        }
+
+        /// <summary>Screenshot only: shows a mod of the site on the MODS tab and opens one of its tabs.</summary>
+        public void TestShowMod(string slug, string tab)
+        {
+            if (modApi == null) return;
+            SiteMod m = modApi.Mod(slug);
+            // an off-screen window only paints when captured: ask for the pictures now
+            ModImages.Get(m.Banner);
+            ModImages.Get(m.Icon);
+            modView.Show(m);
+            modView.ShowTab(tab ?? "overview");
         }
 
         // ------------------------------------------------------------------ SDK tab (1.5)
@@ -933,6 +1253,7 @@ namespace EftInstaller
             newsFeed.SetBlocks(news, newsError ?? (string.IsNullOrEmpty(Config.NewsFor(feed)) ? "No news." : "No news yet."));
             if (feedError != null) Result(feedError, Theme.Bad);
             RefreshState();
+            SetupModSite();
             PromptUpdates();
         }
 
@@ -941,6 +1262,7 @@ namespace EftInstaller
         {
             catalog = c;
             RefreshState();
+            SetupModSite();
         }
 
         /// <summary>1.5 (user: "The launcher needs an update prompt or tab notification to show that there are new
@@ -1149,7 +1471,7 @@ namespace EftInstaller
             j.Log = text => Program.Log(name + ": " + text);
             job = j;
             cancel.Visible = true;
-            bar.Width = Theme.S(830);
+            bar.Width = Theme.S(curW - 170);
             RefreshState();
             worker = new Thread(() =>
             {
@@ -1181,7 +1503,7 @@ namespace EftInstaller
             job = null;
             worker = null;
             cancel.Visible = false;
-            bar.Width = Theme.S(952);
+            bar.Width = Theme.S(curW - 48);
             if (message != null) Result(message, color);
             else if (!showingVerify) Result("", Theme.Text);
             RefreshState();
@@ -1206,6 +1528,8 @@ namespace EftInstaller
                 bar.Set(fraction, fraction >= 0 ? (int)(fraction * 100) + "%" : "");
                 cancel.Enabled = job.Cancellable;
             }
+            // 1.6: the mod search runs half a second after the last key
+            if (searchTick >= 0 && refreshTick - searchTick >= 10) { searchTick = -1; LoadBrowse(false); }
             // folders change outside (game started, server window closed): check every 2 s
             if (++refreshTick % 40 == 0 && job == null) RefreshState();
             // 1.5: a paint failed (TkControl.OnPaint): everything is drawn again, once a second at most
@@ -1290,7 +1614,7 @@ namespace EftInstaller
             using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, Theme.S(24), Theme.S(196), w - Theme.S(24), Theme.S(196));
             Theme.Draw(g, Theme.Img("header_shadow"), new Rectangle(Theme.S(24), Theme.S(197), Theme.S(140), Theme.S(10)), null, 0.6f);
             // bottom bar
-            using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, Theme.S(24), Theme.S(558), w - Theme.S(24), Theme.S(558));
+            using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, Theme.S(24), Theme.S(curH - 82), w - Theme.S(24), Theme.S(curH - 82));
             Theme.Frame(g, ClientRectangle, Theme.LineLight);
         }
 
@@ -1359,7 +1683,7 @@ namespace EftInstaller
         {
             job = new Job();
             cancel.Visible = true;
-            bar.Width = Theme.S(830);
+            bar.Width = Theme.S(curW - 170);
             job.Step("Downloading the game (0.1.4)");
             job.Bytes(0, 3400000000, true);
             Thread.Sleep(600);

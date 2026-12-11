@@ -77,6 +77,36 @@ SHA-256 and installs like a zip. No catalog (404) or an empty one shows "No mods
 `make_patch.py mod HostSite\mods <mod.zip> --url <direct link> [--notes "..."] [--page <url>]`, removal
 `make_patch.py mod HostSite\mods --remove <guid>`. CLI: `mods-catalog`, `mods-install --guid <g> --dir <server>`.
 
+### 1.6: the mod site in the launcher
+
+While the MODS tab is open the window grows to 1280 x 860 (less on small screens) and shrinks back on the other
+tabs. Left: **BROWSE** (the mod site: search, sort Updated / Most voted / Downloads / Newest / Name, icons, score,
+installed / update marks, "More mods" pages, the sign-in button) or **ON SERVER** (the list above, with INSTALL .ZIP,
+REMOVE, OPEN FOLDER). Right: the selected mod's page. The header has the banner, icon, author, version, tags and
+numbers, INSTALL / UPDATE, UPVOTE / DOWNVOTE and OPEN ON SITE. Its tabs:
+- **Overview:** description, latest version with its VirusTotal result, required mods, team, details, source link.
+- **Versions:** every published version, CLEAN / FLAGGED, changelog, VirusTotal numbers, SHA-256. Any version can be
+  installed, going back to an older one included (asks first).
+- **Comments:** the thread, with reply, delete (own) and a comment box.
+- **Bugs:** open / closed / all, a report with its discussion, a reply box, and REPORT A BUG (title, version,
+  description).
+
+Installing checks the SHA-256 as before. It warns when VirusTotal flags the file, and offers to install required mods
+the server lacks (from the catalog, else found on the site by their id).
+
+The site address comes from the feed's `"modSite"` (https), `installer.cfg` `modsite=`, `--modsite`, or else the
+site the catalog's mod pages are on. Plain http is allowed only for localhost (testing). Without a site API the list
+comes from `mods.json` as in 1.5, and comments and votes are not available.
+
+**Sign in** (needed to vote, comment and report bugs): the launcher gets a code from the site, opens `<site>/link`, and
+waits while the user approves the code there. The token is stored in `HKCU\Software\EFTAlphaReconstruction\Installer\ModSite`,
+encrypted with DPAPI for this Windows user, and only for that site. A token refused by the site (signed out there)
+clears it. The site's API is described in `ModSite/README.md`, "Launcher API".
+
+Pictures come only from the mod site itself and GitHub's raw image hosts, at most 8 MB and 16 MP each. They are decoded
+by Windows' codecs (WPF), and WebP arrives as PNG from the site. Links from site data open only if they are http(s).
+Screenshot: `--screenshot x.png --tab 4 --mod <slug> --mod-tab overview|versions|comments|bugs [--modsite <url>]`.
+
 ## SDK tab (1.5)
 
 Installs the Recon Modding SDK (a Unity 5.3.6p6 project) from the feed's `"sdk"` product (same format as the game:

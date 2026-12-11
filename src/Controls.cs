@@ -166,12 +166,20 @@ namespace EftInstaller
     {
         public readonly TextBox Box = new TextBox();
 
-        public TkInput()
+        /// <summary>1.6: multiline = a comment box (Segoe UI, Enter makes a new line, a scroll bar when needed).</summary>
+        public TkInput(bool multiline = false)
         {
             Box.BorderStyle = BorderStyle.None;
             Box.BackColor = Color.FromArgb(10, 10, 9);
             Box.ForeColor = Theme.Text;
-            Box.Font = Theme.Font(16);
+            Box.Font = multiline ? Theme.Sans(15) : Theme.Font(16);
+            if (multiline)
+            {
+                Box.Multiline = true;
+                Box.AcceptsReturn = true;
+                Box.ScrollBars = ScrollBars.Vertical;
+                Box.WordWrap = true;
+            }
             Controls.Add(Box);
         }
 
@@ -180,7 +188,8 @@ namespace EftInstaller
         protected override void OnLayout(LayoutEventArgs e)
         {
             int pad = Theme.S(12);
-            Box.SetBounds(pad, (Height - Box.PreferredHeight) / 2, Width - 2 * pad, Box.PreferredHeight);
+            if (Box.Multiline) Box.SetBounds(pad, Theme.S(8), Width - 2 * pad + Theme.S(6), Height - Theme.S(16));
+            else Box.SetBounds(pad, (Height - Box.PreferredHeight) / 2, Width - 2 * pad, Box.PreferredHeight);
             base.OnLayout(e);
         }
 
@@ -279,6 +288,9 @@ namespace EftInstaller
     sealed class TkBlock
     {
         public string Title, Date, Body, Url;
+        /// <summary>1.6: the link's caption (default READ MORE); BodyColor: e.g. a VirusTotal result in its colour.</summary>
+        public string LinkText;
+        public Color? BodyColor;
     }
 
     /// <summary>A scrolling list of titled text blocks (news, release notes) with the game's scroll bar
@@ -291,6 +303,12 @@ namespace EftInstaller
         readonly List<KeyValuePair<Rectangle, string>> links = new List<KeyValuePair<Rectangle, string>>();
         bool dragging;
         int dragStart, dragScroll;
+
+        /// <summary>1.6: bodies in Segoe UI (text people wrote: mod descriptions, changelogs).</summary>
+        public bool Prose;
+
+        /// <summary>1.6: a link was clicked (the default opens it in the browser).</summary>
+        public Action<string> LinkClicked;
 
         public TkFeed()
         {
@@ -313,7 +331,8 @@ namespace EftInstaller
         {
             if (a.Count != b.Count) return false;
             for (int i = 0; i < a.Count; i++)
-                if (a[i].Title != b[i].Title || a[i].Date != b[i].Date || a[i].Body != b[i].Body || a[i].Url != b[i].Url) return false;
+                if (a[i].Title != b[i].Title || a[i].Date != b[i].Date || a[i].Body != b[i].Body || a[i].Url != b[i].Url
+                    || a[i].LinkText != b[i].LinkText || a[i].BodyColor != b[i].BodyColor) return false;
             return true;
         }
 
@@ -355,7 +374,8 @@ namespace EftInstaller
             foreach (var link in links)
                 if (link.Key.Contains(e.Location))
                 {
-                    try { Process.Start(link.Value); } catch (Exception) { }
+                    if (LinkClicked != null) LinkClicked(link.Value);
+                    else Program.OpenUrl(link.Value);
                     return;
                 }
             base.OnMouseDown(e);
@@ -418,15 +438,17 @@ namespace EftInstaller
                 }
                 if (!string.IsNullOrEmpty(block.Body))
                 {
-                    Font body = Theme.Font(15);
+                    Font body = Prose ? Theme.Sans(15) : Theme.Font(15);
                     SizeF size = Theme.Measure(g, block.Body, body, width);
-                    Theme.DrawText(g, block.Body, body, Theme.Text, new RectangleF(Pad, y, width, size.Height + 4), StringAlignment.Near, StringAlignment.Near, true);
+                    Theme.DrawText(g, block.Body, body, block.BodyColor ?? Theme.Text, new RectangleF(Pad, y, width, size.Height + 4), StringAlignment.Near, StringAlignment.Near, true);
                     y += (int)size.Height + Theme.S(6);
                 }
                 if (!string.IsNullOrEmpty(block.Url))
                 {
-                    var rect = new Rectangle(Pad, y, Theme.S(120), Theme.S(20));
-                    Theme.DrawText(g, "READ MORE  >", Theme.Font(14, true), Theme.Good, rect);
+                    string caption = (block.LinkText ?? "Read more").ToUpperInvariant() + "  >";
+                    Font linkFont = Theme.Font(14, true);
+                    var rect = new Rectangle(Pad, y, Math.Min(width, (int)Theme.Measure(g, caption, linkFont, width).Width + Theme.S(8)), Theme.S(20));
+                    Theme.DrawText(g, caption, linkFont, Theme.Good, rect);
                     links.Add(new KeyValuePair<Rectangle, string>(rect, block.Url));
                     y += Theme.S(24);
                 }
@@ -452,6 +474,9 @@ namespace EftInstaller
         public string Key, Title, Detail, Right;
         public Color RightColor = Theme.TextDim;
         public bool HasCheck, Checked, Dim;
+        /// <summary>1.6: a picture in front of the row (a mod's icon); ShowIcon without an Icon draws an empty box.</summary>
+        public bool ShowIcon;
+        public Image Icon;
     }
 
     /// <summary>1.5 (MODS tab): a scrolling list of rows (title, detail line, a note on the right), one selected, an
@@ -475,6 +500,21 @@ namespace EftInstaller
 
         public TkRow SelectedRow { get { return selected >= 0 && selected < rows.Count ? rows[selected] : null; } }
 
+        /// <summary>1.6: selects the row with this key (none: nothing selected).</summary>
+        public void SelectKey(string key)
+        {
+            int index = key == null ? -1 : rows.FindIndex(r => r.Key == key);
+            if (index == selected) return;
+            selected = index;
+            if (index >= 0)
+            {
+                if (index * RowHeight < scroll) ScrollTo(index * RowHeight);
+                else if ((index + 1) * RowHeight > scroll + Height) ScrollTo((index + 1) * RowHeight - Height);
+            }
+            Invalidate();
+            SelectedChanged(this, EventArgs.Empty);
+        }
+
         /// <summary>New rows; the selection follows its row's Key, the scroll position stays. The same rows again: nothing.</summary>
         public void SetRows(List<TkRow> list, string emptyText)
         {
@@ -497,7 +537,8 @@ namespace EftInstaller
             if (a.Count != b.Count) return false;
             for (int i = 0; i < a.Count; i++)
                 if (a[i].Key != b[i].Key || a[i].Title != b[i].Title || a[i].Detail != b[i].Detail || a[i].Right != b[i].Right || a[i].RightColor != b[i].RightColor
-                    || a[i].HasCheck != b[i].HasCheck || a[i].Checked != b[i].Checked || a[i].Dim != b[i].Dim) return false;
+                    || a[i].HasCheck != b[i].HasCheck || a[i].Checked != b[i].Checked || a[i].Dim != b[i].Dim
+                    || a[i].ShowIcon != b[i].ShowIcon || a[i].Icon != b[i].Icon) return false;
             return true;
         }
 
@@ -611,6 +652,15 @@ namespace EftInstaller
                         Theme.Draw(g, check, new Rectangle(cb.X + (box - w) / 2, cb.Y + (box - h) / 2, w, h), Theme.Text);
                     }
                     x += box + Theme.S(12);
+                }
+                if (row.ShowIcon)
+                {
+                    int size = RowHeight - Theme.S(10);
+                    var ir = new Rectangle(x, y + Theme.S(5), size, size);
+                    using (var b = new SolidBrush(Color.FromArgb(20, 20, 18))) g.FillRectangle(b, ir);
+                    if (row.Icon != null) ModImages.Fit(g, row.Icon, ir);
+                    Theme.Frame(g, ir, Theme.Line);
+                    x += size + Theme.S(12);
                 }
                 int rightWidth = string.IsNullOrEmpty(row.Right) ? 0 : Theme.S(130);
                 Color title = row.Dim ? Theme.TextDim : (i == selected ? Color.White : Theme.Text);
